@@ -94,6 +94,16 @@ def sample_actions(logits, mask):
     return actions, log_probs                                 # the picks, and the log-probabilities they came from
 
 
+def policy_entropy(log_probs, mask):
+    """Entropy of each row's policy: 0 when only one action is possible, larger when undecided.
+
+    log_probs: [N, 65] from masked_log_probs (illegal actions are minus infinity)
+    mask:      [N, 65] 1 where the action is legal
+    """
+    safe = log_probs.masked_fill(~mask.bool(), 0.0)           # replace the minus infinities by 0 so that 0 * log 0 counts as 0
+    return -(safe.exp() * safe * mask.bool()).sum(dim=1)      # minus the sum of p * log p over the legal actions
+
+
 def count_parameters(net):
     """How many trainable numbers the network has."""
     return sum(p.numel() for p in net.parameters() if p.requires_grad)   # add up the size of every weight tensor
