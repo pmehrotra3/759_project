@@ -44,6 +44,8 @@ rsync -az --delete \
     --exclude '__pycache__/' \
     --exclude 'interface/run_games' \
     --exclude 'interface/play' \
+    --exclude 'interface/test_rules' \
+    --exclude 'interface/test_rules_cpu' \
     ./ "$HOST:$DEST/"
 # Say what happened
 echo "Synced to $HOST:$DEST/"

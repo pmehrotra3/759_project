@@ -18,16 +18,24 @@ CPUFLAGS = -O2 -std=c++17 -Wall -x c++
 all: run_games
 
 # The GPU throughput test, rebuilt when any file it includes changes
-run_games: run_games.cu gpu_game_runner.cuh game_logic.cuh othello.cuh
+run_games: run_games.cu gpu_game_runner.cuh game_logic.cuh rules.cuh othello.cuh
 	$(NVCC) $(FLAGS) run_games.cu -o run_games
 
 # The interactive game, built with the normal compiler so it runs on any machine
 play: play.cu othello.cuh
 	$(CXX) $(CPUFLAGS) play.cu -o play
 
+# The rules test with its GPU part (needs nvcc, so build this on Euler)
+test_rules: test_rules.cu rules.cuh othello.cuh
+	$(NVCC) $(FLAGS) test_rules.cu -o test_rules
+
+# The rules test without the GPU part (runs on any machine)
+test_rules_cpu: test_rules.cu rules.cuh othello.cuh
+	$(CXX) $(CPUFLAGS) test_rules.cu -o test_rules_cpu
+
 # Delete the compiled programs
 clean:
-	rm -f run_games play
+	rm -f run_games play test_rules test_rules_cpu
 
 # These names are commands, not files
 .PHONY: all clean

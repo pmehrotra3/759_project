@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Slurm job: build and run every test in interface/ on an Euler GPU.
+# Submit from the project root with:  sbatch interface/run_tests.sh
+
+# Name shown in the queue
+#SBATCH --job-name=othello_tests
+# The class partition (jobs can run for at most 45 minutes)
+#SBATCH --partition=instruction
+# Ask for one GPU
+#SBATCH --gres=gpu:1
+# One CPU core is enough, the work happens on the GPU
+#SBATCH --cpus-per-task=1
+# Stop the job if it runs longer than 10 minutes
+#SBATCH --time=00:10:00
+# Write everything the job prints into results/, named with the job number
+#SBATCH --output=results/tests_%j.out
+
+# Stop at the first command that fails, so a failed test fails the whole job
+set -e
+# Load the CUDA compiler (nvcc is not available until this is done)
+module load nvidia/cuda/12.9.1
+# Go to the folder with the code (the job starts in the folder it was submitted from)
+cd "$SLURM_SUBMIT_DIR/interface"
+# Print which GPU and driver we got
+nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+# Compile the tests and the throughput program from scratch
+make clean && make test_rules run_games
+# Test 1: the shared rules, on the CPU and on the GPU
+./test_rules
+# Test 2: one million random games on the GPU, 100,000 of them checked against the CPU
+./run_games 1000000 256 100000
+# Reached only if every test passed
+echo "ALL TEST PROGRAMS PASSED"
