@@ -8,8 +8,8 @@
 #SBATCH --partition=instruction
 # Ask for one GPU
 #SBATCH --gres=gpu:1
-# One CPU core is enough, the work happens on the GPU
-#SBATCH --cpus-per-task=1
+# Two CPU cores: the work happens on the GPU, PyTorch likes a spare core
+#SBATCH --cpus-per-task=2
 # Stop the job if it runs longer than 10 minutes
 #SBATCH --time=00:10:00
 # Write everything the job prints into results/, named with the job number
@@ -31,5 +31,7 @@ make clean && make test_rules test_env run_games
 ./test_env
 # Test 3: one million random games on the GPU, 100,000 of them checked against the CPU
 ./run_games 1000000 256 100000
+# Test 4: the shared network (PyTorch), using the Python environment set up in ~/envs/warpzero
+"$HOME/envs/warpzero/bin/python" test_net.py
 # Reached only if every test passed
 echo "ALL TEST PROGRAMS PASSED"
