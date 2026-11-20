@@ -1,0 +1,26 @@
+# The proposal has personal email addresses in it, so it never goes into git
+proposal-template*.docx
+# Finder's hidden folder-settings file on macOS
+.DS_Store
+# Local settings folder of the Claude Code editor assistant
+.claude/
+# Job outputs copied back from Euler (kept on disk, not in git)
+results/
+# Slurm output files written next to the scripts
+*.out
+# Compiled programs built by the Makefile
+interface/run_games
+# The interactive game program built by the Makefile
+interface/play
+# Test programs built by the Makefile (all test binaries start with test_)
+interface/test_*
+# But keep the source code of those tests
+!interface/test_*.cu
+# Compiled object files
+*.o
+# Compiled shared libraries (the CUDA environment built for Python)
+*.so
+# Python's cached bytecode folders
+__pycache__/
+# Saved network weights from training runs
+*.pt

@@ -8,7 +8,7 @@
 // from a seed, the CPU and GPU produce identical games, which lets us check
 // that the GPU is computing the right thing.
 // ---------------------------------------------------------------------------
-#include "../othello.cuh"
+#include "othello.cuh"
 
 // Result of one finished game
 struct GameResult {

@@ -1,13 +1,33 @@
-# Build:  make            (or: make ARCH=sm_80 to target a specific GPU)
-# Run:    ./run_games [num_games] [threads_per_block] [games_to_check_on_cpu] [seed]
-NVCC  ?= nvcc
-ARCH  ?=
-FLAGS  = -O3 -std=c++17 $(if $(ARCH),-arch=$(ARCH),)
+# Build everything:        make
+# Build for one GPU type:  make ARCH=sm_89
+# Run the GPU test:        ./run_games [num_games] [threads_per_block] [games_to_check_on_cpu] [seed]
+# Play by hand (no GPU):   make play && ./play
 
-run_games: run_games.cu gpu_game_runner.cuh game_logic.cuh ../othello.cuh
+# The CUDA compiler (can be replaced from the command line)
+NVCC  ?= nvcc
+# The normal C++ compiler, used for programs that do not need a GPU
+CXX   ?= g++
+# Optional GPU architecture, empty means "let nvcc decide"
+ARCH  ?=
+# Compiler flags for GPU programs: optimise, C++17, and the architecture if one was given
+FLAGS  = -O3 -std=c++17 $(if $(ARCH),-arch=$(ARCH),)
+# Compiler flags for CPU programs: optimise, C++17, all warnings, treat .cu files as C++
+CPUFLAGS = -O2 -std=c++17 -Wall -x c++
+
+# The default target: the GPU throughput test
+all: run_games
+
+# The GPU throughput test, rebuilt when any file it includes changes
+run_games: run_games.cu gpu_game_runner.cuh game_logic.cuh othello.cuh
 	$(NVCC) $(FLAGS) run_games.cu -o run_games
 
-clean:
-	rm -f run_games
+# The interactive game, built with the normal compiler so it runs on any machine
+play: play.cu othello.cuh
+	$(CXX) $(CPUFLAGS) play.cu -o play
 
-.PHONY: clean
+# Delete the compiled programs
+clean:
+	rm -f run_games play
+
+# These names are commands, not files
+.PHONY: all clean

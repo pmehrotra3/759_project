@@ -108,12 +108,3 @@ HD int winner(const Board &b) {
     if (white > black) return 1;
     return -1;
 }
-
-HD Board makeMove(Board board, uint64_t black, uint64_t white, int side) {
-    return {black, white, side};
-}
-
-
-
-
-
