@@ -14,8 +14,11 @@ interface/run_games
 interface/play
 # Test programs built by the Makefile (all test binaries start with test_)
 interface/test_*
-# But keep the source code of those tests
+# But keep the source code of those tests (CUDA/C++ and Python)
 !interface/test_*.cu
+!interface/test_*.py
+# The CPU-only build of the environment library
+*.dylib
 # Compiled object files
 *.o
 # Compiled shared libraries (the CUDA environment built for Python)

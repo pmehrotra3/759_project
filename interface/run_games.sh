@@ -18,7 +18,7 @@
 # Stop at the first command that fails
 set -e
 # Load the CUDA compiler (nvcc is not available until this is done)
-module load nvidia/cuda/12.9.1
+module load nvidia/cuda/13.0.0
 # Go to the folder with the code (the job starts in the folder it was submitted from)
 cd "$SLURM_SUBMIT_DIR/interface"
 # Print which GPU and driver we got

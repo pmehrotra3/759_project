@@ -18,13 +18,13 @@
 # Stop at the first command that fails, so a failed test fails the whole job
 set -e
 # Load the CUDA compiler (nvcc is not available until this is done)
-module load nvidia/cuda/12.9.1
+module load nvidia/cuda/13.0.0
 # Go to the folder with the code (the job starts in the folder it was submitted from)
 cd "$SLURM_SUBMIT_DIR/interface"
 # Print which GPU and driver we got
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 # Compile the tests and the throughput program from scratch
-make clean && make test_rules test_env run_games
+make clean && make test_rules test_env run_games libothello_env.so
 # Test 1: the shared rules, on the CPU and on the GPU
 ./test_rules
 # Test 2: the step-by-step environment, GPU compared with CPU after every step
@@ -33,5 +33,7 @@ make clean && make test_rules test_env run_games
 ./run_games 1000000 256 100000
 # Test 4: the shared network (PyTorch), using the Python environment set up in ~/envs/warpzero
 "$HOME/envs/warpzero/bin/python" test_net.py
+# Test 5: the bridge: CUDA kernels writing straight into PyTorch tensors
+"$HOME/envs/warpzero/bin/python" test_bridge.py
 # Reached only if every test passed
 echo "ALL TEST PROGRAMS PASSED"

@@ -41,9 +41,17 @@ test_env: test_env.cu env.cuh rules.cuh othello.cuh
 test_env_cpu: test_env.cu env.cuh rules.cuh othello.cuh
 	$(CXX) $(CPUFLAGS) test_env.cu -o test_env_cpu
 
-# Delete the compiled programs
+# The environment as a shared library for Python, with the GPU path (needs nvcc, so build this on Euler)
+libothello_env.so: env_lib.cu env.cuh rules.cuh othello.cuh
+	$(NVCC) $(FLAGS) -shared -Xcompiler -fPIC env_lib.cu -o libothello_env.so
+
+# The same library with only the CPU path (builds on any machine)
+libothello_env_cpu.so: env_lib.cu env.cuh rules.cuh othello.cuh
+	$(CXX) $(CPUFLAGS) -shared -fPIC env_lib.cu -o libothello_env_cpu.so
+
+# Delete the compiled programs and libraries
 clean:
-	rm -f run_games play test_rules test_rules_cpu test_env test_env_cpu
+	rm -f run_games play test_rules test_rules_cpu test_env test_env_cpu libothello_env.so libothello_env_cpu.so
 
 # These names are commands, not files
 .PHONY: all clean

@@ -28,6 +28,7 @@
 // The per-game functions are HD, so the CPU version and the GPU kernel run
 // exactly the same code and give exactly the same arrays.
 // ---------------------------------------------------------------------------
+#include <cstddef>   // this gives us size_t (an integer big enough to index any array)
 #include "rules.cuh" // start position, legal moves, game over, apply_action
 
 // ---------------------------------------------------------------------------
