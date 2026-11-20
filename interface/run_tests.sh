@@ -24,10 +24,12 @@ cd "$SLURM_SUBMIT_DIR/interface"
 # Print which GPU and driver we got
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 # Compile the tests and the throughput program from scratch
-make clean && make test_rules run_games
+make clean && make test_rules test_env run_games
 # Test 1: the shared rules, on the CPU and on the GPU
 ./test_rules
-# Test 2: one million random games on the GPU, 100,000 of them checked against the CPU
+# Test 2: the step-by-step environment, GPU compared with CPU after every step
+./test_env
+# Test 3: one million random games on the GPU, 100,000 of them checked against the CPU
 ./run_games 1000000 256 100000
 # Reached only if every test passed
 echo "ALL TEST PROGRAMS PASSED"

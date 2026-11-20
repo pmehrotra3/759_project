@@ -33,9 +33,17 @@ test_rules: test_rules.cu rules.cuh othello.cuh
 test_rules_cpu: test_rules.cu rules.cuh othello.cuh
 	$(CXX) $(CPUFLAGS) test_rules.cu -o test_rules_cpu
 
+# The environment test with its GPU part (needs nvcc, so build this on Euler)
+test_env: test_env.cu env.cuh rules.cuh othello.cuh
+	$(NVCC) $(FLAGS) test_env.cu -o test_env
+
+# The environment test without the GPU part (runs on any machine)
+test_env_cpu: test_env.cu env.cuh rules.cuh othello.cuh
+	$(CXX) $(CPUFLAGS) test_env.cu -o test_env_cpu
+
 # Delete the compiled programs
 clean:
-	rm -f run_games play test_rules test_rules_cpu
+	rm -f run_games play test_rules test_rules_cpu test_env test_env_cpu
 
 # These names are commands, not files
 .PHONY: all clean

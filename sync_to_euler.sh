@@ -46,6 +46,8 @@ rsync -az --delete \
     --exclude 'interface/play' \
     --exclude 'interface/test_rules' \
     --exclude 'interface/test_rules_cpu' \
+    --exclude 'interface/test_env' \
+    --exclude 'interface/test_env_cpu' \
     ./ "$HOST:$DEST/"
 # Say what happened
 echo "Synced to $HOST:$DEST/"
