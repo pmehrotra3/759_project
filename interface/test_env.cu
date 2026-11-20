@@ -14,7 +14,7 @@
 #include <cstdlib>  // exit
 #include <cstring>  // memcmp, used to compare whole arrays
 #include <vector>   // std::vector, used to own the CPU arrays
-#include "env.cuh"  // the code being tested
+#include "random_player.cuh" // a random player to drive the games (also brings in env.cuh, the code being tested)
 
 // Print one check and stop the program at the first failure.
 static void check(bool ok, const char *what) {
@@ -73,19 +73,6 @@ static int first_legal(const HostEnv &h, int i) {
     Board b = {h.black[i], h.white[i], h.side[i]};              // game i as a Board
     uint64_t legal = legal_now(b);                              // squares the player to move can play
     return legal ? lowest_bit(legal) : PASS_ACTION;             // first legal square, or pass
-}
-
-// Pick a random legal action for one game: a legal square, or pass if there is none.
-// Used by the test to drive the games the same way on the CPU and the GPU.
-HD int pick_random_action(uint64_t black, uint64_t white, int side, uint64_t *rng) {
-    uint64_t legal = (side == 0) ? legal_moves(black, white)    // black to move
-                                 : legal_moves(white, black);   // white to move
-    return legal ? random_move(legal, rng) : PASS_ACTION;       // random legal square, or pass
-}
-
-// Starting random state for game i, so every game gets its own stream of numbers.
-HD uint64_t rng_start(uint64_t seed, int i) {
-    return seed ^ ((uint64_t)i * 0xd1b54a32d192ed03ULL);        // mix the game number into the seed
 }
 
 // The hand-made situations. Runs entirely on the CPU.
@@ -172,18 +159,6 @@ struct DeviceEnv {
         cudaFree(actions); cudaFree(rng);                                    // test arrays
     }
 };
-
-// Kernel: thread i sets the starting random state of game i.
-__global__ void seed_kernel(uint64_t *rng, int n, uint64_t seed) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;        // which game this thread owns
-    if (i < n) rng[i] = rng_start(seed, i);               // same formula as the CPU side
-}
-
-// Kernel: thread i picks a random legal action for game i.
-__global__ void pick_kernel(EnvArrays e, int32_t *actions, uint64_t *rng) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;        // which game this thread owns
-    if (i < e.n) actions[i] = pick_random_action(e.black[i], e.white[i], e.side[i], &rng[i]);   // same function as the CPU side
-}
 
 // Copy one GPU array back and compare it byte for byte with the CPU array.
 template <typename T>

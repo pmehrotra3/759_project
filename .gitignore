@@ -27,3 +27,5 @@ interface/test_*
 __pycache__/
 # Saved network weights from training runs
 *.pt
+# The throughput benchmark program built by the Makefile
+interface/bench_throughput

@@ -132,16 +132,21 @@ HD void env_step_one(const EnvArrays &e, int i, int action) {
 
 // ---------------------------------------------------------------------------
 // CPU version: the arrays are in normal memory, one loop over the games
+// Built with OpenMP (-fopenmp) the loop is shared between CPU threads; the
+// number of threads is set with OMP_NUM_THREADS or omp_set_num_threads().
+// Built without OpenMP the pragma is ignored and one thread does everything.
 // ---------------------------------------------------------------------------
 
 // Restart every game. All pointers in e must be CPU memory.
 static inline void env_reset_cpu(const EnvArrays &e) {
-    for (int i = 0; i < e.n; i++) env_reset_one(e, i);    // one game after another
+    #pragma omp parallel for schedule(static)             // with OpenMP: split the games over the CPU threads (games never touch each other)
+    for (int i = 0; i < e.n; i++) env_reset_one(e, i);    // one game after another on each thread
 }
 
 // Step every game by its action. All pointers must be CPU memory.
 static inline void env_step_cpu(const EnvArrays &e, const int32_t *actions) {
-    for (int i = 0; i < e.n; i++) env_step_one(e, i, actions[i]);   // one game after another
+    #pragma omp parallel for schedule(static)             // with OpenMP: split the games over the CPU threads (games never touch each other)
+    for (int i = 0; i < e.n; i++) env_step_one(e, i, actions[i]);   // one game after another on each thread
 }
 
 // ---------------------------------------------------------------------------
