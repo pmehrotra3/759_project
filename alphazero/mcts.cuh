@@ -164,7 +164,17 @@ HD int select_leaf(Tree &tree, Path &path) {
 // One loop over all NUM_ACTIONS actions. (With the real net this is also where
 // illegal moves will be masked out. The fake net has already done that.)
 HD void expand(Tree &tree, int leaf, const NetOutput &out) {
-    // TODO 5
+    Node &n = tree.nodes[leaf];                          // the node that just got evaluated (a reference, no copy)
+    float total = 0.0f;                                  // sum of the priors of the legal actions
+    for (int a = 0; a < NUM_ACTIONS; a++) {              // every action: 64 squares and pass
+        bool legal = (a == PASS_ACTION) ? (n.legal == 0)         // pass is legal only when no square is
+                                        : ((n.legal >> a) & 1);  // a square is legal when its bit is set
+        n.prior[a] = legal ? out.prior[a] : 0.0f;        // keep the net's prior for legal actions, 0 for illegal ones
+        total += n.prior[a];                             // add it to the sum
+    }
+    if (total > 0.0f) {                                  // the net gave the legal actions some weight
+        for (int a = 0; a < NUM_ACTIONS; a++) n.prior[a] /= total;   // rescale so the legal priors add up to 1
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -176,7 +186,15 @@ HD void expand(Tree &tree, int leaf, const NetOutput &out) {
 //   - in node path.node[i], for action path.action[i]:
 //         visits += 1,  value_sum += value,  and the node's total_visits += 1
 HD void backup(Tree &tree, const Path &path, float leaf_value) {
-    // TODO 6
+    float value = leaf_value;                            // seen by the player to move at the leaf
+    for (int i = path.depth - 1; i >= 0; i--) {          // from the step just above the leaf, up to the root
+        value = -value;                                  // one step up, the OTHER player is to move: flip the sign first
+        Node &n = tree.nodes[path.node[i]];              // the node this step started from
+        int a = path.action[i];                          // the action the simulation took there
+        n.visits[a] += 1;                                // one more simulation went through this action
+        n.value_sum[a] += value;                         // add its result, seen by the player to move in n
+        n.total_visits += 1;                             // and one more simulation through n itself
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -186,8 +204,18 @@ HD void backup(Tree &tree, const Path &path, float leaf_value) {
 //   - otherwise loop over the set bits of the root's legal mask, like TODO 3
 //   - on a tie keep the first one found
 HD int best_action(const Tree &tree) {
-    // TODO 7
-    return -1;
+    const Node &root = tree.nodes[0];                    // the real position
+    if (root.legal == 0) return PASS_ACTION;             // no legal square: the only move is to pass
+    int best = -1;                                       // the action with the most visits so far
+    int most = -1;                                       // how many visits it has
+    for (uint64_t m = root.legal; m; m &= m - 1) {       // every legal square, lowest first
+        int a = lowest_square(m);                        // the square number
+        if (root.visits[a] > most) {                     // strictly more visits (so on a tie the first one stays)
+            most = root.visits[a];                       // remember the count
+            best = a;                                    // and the action
+        }
+    }
+    return best;                                         // the most-visited legal square
 }
 
 // ===========================================================================
