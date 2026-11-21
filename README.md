@@ -14,15 +14,15 @@ WarpZero against AlphaZero, **equal hardware**: one GPU each, about 30 minutes o
 |---|---|---|---|---|
 | 8×8 (≈60 moves) | 3-move lookahead + stability | **83.0%** (821–18–161) | **59.0%** (115–6–79) | **82.5%** (161–8–31) |
 | 10×10 (≈96 moves) | 8-move lookahead + stability | **94.2%** (940–4–56) | **81.2%** (161–3–36) | **88.7%** (176–3–21) |
-| 12×12 (≈140 moves) | 8-move lookahead + stability | **90.6%** (904–5–91) | **78.2%** (156–1–43) | **89.0%** (177–2–21) |
+| 12×12 (≈140 moves) | 8-move lookahead + stability, 64 small steps | **92.6%** (924–5–71) | **87.0%** (174–0–26) | **89.7%** (179–1–20) |
 
-All recipes share `--minibatches 16 --epochs 2 --lr 3e-4 --lr-decay --past-frac 0.2` (many small PPO-style steps per rollout, learning-rate decay, 20% of games against frozen past copies). The 10×10 and 12×12 runs add `--n-step 8 --lam 0.9`. The best lookahead depends on game length: the 8-move lookahead only ties AlphaZero-with-search on 8×8 (49.7%), and the 3-move lookahead loses it on 12×12.
+All recipes share `--minibatches 16 --epochs 2 --lr 3e-4 --lr-decay --past-frac 0.2` (many small PPO-style steps per rollout, learning-rate decay, 20% of games against frozen past copies). The 10×10 and 12×12 runs add `--n-step 8 --lam 0.9`; the 12×12 run uses `--minibatches 64` (see Update volume below). The best lookahead depends on game length: the 8-move lookahead only ties AlphaZero-with-search on 8×8 (49.7%), and the 3-move lookahead loses it on 12×12.
 
 Against the **Edax** engine on 8×8 (network only, 100 games per level): the 8×8 recipe beats level 0 (83–2–15) and level 1 (54–1–45), and scores 14–3–83 at level 2, a ladder score of 2.15.
 
 **Scaled (4 GPUs, local SGD):** 3.2× the self-play moves per second of one GPU (56,456 against 17,614 on 12×12), but no extra strength within 30 minutes (86.6% / 72.0% / 87.3% on 12×12). At this training length the number of optimizer updates limits strength, not the amount of data.
 
-Jobs: training 125471 (8×8), 125451 (10×10), 125452 (12×12); comparisons 125529, 125463, 125464; Edax ladder 125532; scaled 125447 / 125461. AlphaZero runs 125335, 125379, 125381. Every training setting was run once, with no repeat seeds.
+Jobs: training 125471 (8×8), 125451 (10×10), 125782 (12×12); comparisons 125529, 125463, 125798; Edax ladder 125532; scaled 125447 / 125461. AlphaZero runs 125335, 125379, 125381. Every training setting was run once, with no repeat seeds.
 
 ## Folders
 
@@ -158,6 +158,27 @@ The 8-move recipe on the other boards (jobs 125431–125432, 125444–125445): *
 On 8×8 this recipe beats Edax at level 1 by the end of training (62–6–32, ladder score 2.12). The one cell not won is 8×8 against AlphaZero with search, where the older 3-move recipe scored 58.5%; three more 8×8 variants are training (jobs 125471–125473).
 
 **Scaled (4 GPUs, local SGD, 8-move recipe without the stability package; job 125447, comparison 125461):** 56,456 moves/s, 99.5M moves and 759 updates in 30 minutes. Against AlphaZero: 86.6% / 72.0% / 87.3%, no better than the same recipe on one GPU (91.9% / 74.0% / 90.5% with 960 updates). In 30-minute runs the number of optimizer updates, not the amount of self-play data, limits strength, so more GPUs did not buy more strength.
+
+### Update volume (12×12)
+
+In 30-minute runs strength follows the number of optimizer updates, so the update rate matters more than the self-play rate. Splitting each 32,768-position rollout into more, smaller steps raises it sharply at the same self-play speed (job 125764, 6 minutes per setting, one GPU):
+
+| Small steps per rollout | Self-play moves/s | Optimizer steps/s |
+|---|---|---|
+| 16 | 13,769 | 13.4 |
+| 32 | 15,843 | 30.9 |
+| 64 | 16,859 | 65.8 |
+| 64, network compiled (`--compile`) | 18,234 | 70.9 |
+
+Compiling adds only about 8%, and with 16 steps its start-up cost made a 6-minute run slower (9.0 steps/s). Splitting the same 4,096 games over more GPUs (local SGD, job 125765) gives 17.0 / 34.4 / 38.3 steps/s on 1 / 2 / 4 GPUs.
+
+Strength after 30 minutes on one GPU, against AlphaZero (jobs 125782–125783 training, 125798–125799 comparison):
+
+| Small steps per rollout | Networks | vs AZ + search | Both search |
+|---|---|---|---|
+| 16 | 90.6% | 78.2% | 89.0% |
+| 32 | 89.4% | 69.0% | 85.5% |
+| **64** | **92.6%** (924–5–71) | **87.0%** (174–0–26) | **89.7%** (179–1–20) |
 
 ### Multi-GPU (12×12, 8 minutes per setting)
 
