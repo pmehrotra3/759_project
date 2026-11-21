@@ -75,6 +75,7 @@ The Edax ladder: play 100 games at Edax level 0, 1, 2, ... and climb while scori
 | `--minibatches 16 --epochs 2 --lr 3e-4` (16 small steps, 2 passes) | **+1,025** | **2.17** (beats level 1: 49–6–45) |
 | `--minibatches 16` (16 small steps) | +954 | 2.11 (beats level 1: 53–2–45) |
 | `--n-step 8 --lam 0.9` (look 8 moves ahead) | +916 | 1.35 |
+| `--target mean` (plain average of the 1-, 2- and 3-step targets; rated in the second pool, job 125411) | +884 | 1.30 |
 | defaults (3 steps, one big step per rollout) | +823 | 1.34 |
 | `--lam 0.8` | +589 (peaked +831) | 1.21 |
 | `--lam 0.5` | +573 (peaked +728) | 1.15 |
@@ -93,6 +94,15 @@ The best variant against the same AlphaZero network (job 125397): networks only 
 | 12×12 | 140 moves | 26,465 / 1,722 | +175 / +747 | 55–7–938 |
 
 Jobs 125378–125381 (training), 125395–125396 (comparison). With the original settings, WarpZero's 3-step targets have to carry the game result back across a much longer game, and it falls far behind. AlphaZero, which trains every position on the final result, is barely affected.
+
+The improved WarpZero (`--minibatches 16 --epochs 2 --lr 3e-4`) on the same boards, against the same AlphaZero runs (jobs 125398–125399 training, 125409–125410 comparison):
+
+| Board | Elo at the end (WarpZero / AlphaZero) | Networks only | WarpZero network vs AlphaZero + search | Both searching |
+|---|---|---|---|---|
+| 10×10 | +984 / +756 | **827–14–159** (83.4%) | **127–5–68** (64.7%) | **159–7–34** (81.2%) |
+| 12×12 | +886 / +745 | **560–22–418** (57.1%) | 36–2–162 (18.5%) | **108–9–83** (56.2%) |
+
+With many small updates WarpZero beats AlphaZero on every board size network to network and when both search. The one result it still loses is 12×12 against AlphaZero with search at play time; its 12×12 Elo curve was still rising steeply when the 30 minutes ran out (it played 13,900 moves/s there, against 19,100 on 10×10).
 
 ### Speed
 
@@ -130,8 +140,8 @@ WarpZero training, each switch on its own (job 125176, 4,096 games per GPU):
 
 ## Still untested or not done
 
-- The best WarpZero variant on the bigger boards (jobs 125398, 125399) is still training; whether it closes the long-game gap is not known yet.
-- The plain-mean TD target (`--target mean`) is still being rated (job 125385).
+- The improved WarpZero still loses on 12×12 to AlphaZero with search at play time (18.5%).
+- Every result comes from a single training run per setting; differences of a few dozen Elo between variants are within run-to-run noise.
 - Chess was suggested and deliberately not attempted: a correct GPU chess engine is a large job, and learning would not be visible within 45-minute jobs on these GPUs.
 - No run trained longer than about 30 minutes, and neither agent beats Edax level 1, so the long-run ranking of the two methods is still open.
 - Multi-GPU training was only measured for speed and a 300-update learning check, not for a full run.
