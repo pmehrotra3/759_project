@@ -59,8 +59,8 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the pr
 sys.path.insert(0, os.path.join(ROOT, "interface"))                     # so "from env import ..." works
 sys.path.insert(0, os.path.join(ROOT, "eval"))                          # so "from match import ..." works
 
-from env import OthelloEnv                              # the game environment (CUDA kernels behind it)
-from net import OthelloNet, sample_actions, masked_log_probs, policy_entropy, count_parameters   # the shared network
+from env import OthelloEnv, children, one_ply_q         # the game environment (CUDA kernels behind it), and one-move lookahead
+from net import OthelloNet, sample_actions, masked_log_probs, policy_entropy, count_parameters, hl_gauss_loss   # the shared network
 from match import NetAgent, RandomAgent, play_match     # for measuring strength against a random player
 from targets import lambda_targets                      # the TD(lambda) targets
 
@@ -81,6 +81,21 @@ def parse_args():
     p.add_argument("--minibatches", type=int, default=1, help="optimizer steps per pass over a rollout (1 = one big step, the original way)")   # more, smaller steps
     p.add_argument("--epochs", type=int, default=1, help="passes over each rollout")                       # reuse each rollout this many times
     p.add_argument("--clip", type=float, default=0.2, help="PPO cap on how far a step may move a move's probability")   # keeps many steps safe
+    # ---- techniques from the literature (reports/TD learning improvements for WarpZero.md); all off by default ----
+    p.add_argument("--adv-lam", type=float, default=None, help="separate TD(lambda) for the advantage (default: same as --lam)")   # GAE-style split
+    p.add_argument("--teacher", type=float, default=0.0, help="weight of the one-move all-children policy target (Muesli CMPO)")   # technique 1
+    p.add_argument("--teacher-frac", type=float, default=0.25, help="share of positions that get the teacher target")   # its cost
+    p.add_argument("--teacher-beta", type=float, default=2.0, help="how sharply the teacher prefers higher-value moves")   # its sharpness
+    p.add_argument("--teacher-clip", type=float, default=1.0, help="cap on each move's boost in the teacher target")   # CMPO clip
+    p.add_argument("--value-epochs", type=int, default=0, help="extra value-only passes per rollout (PPG)")   # extra critic training
+    p.add_argument("--lr-decay", action="store_true", help="lower the learning rate linearly to 10%% by the end of the run")   # stability
+    p.add_argument("--past-frac", type=float, default=0.0, help="share of games played against a frozen past copy")   # stability
+    p.add_argument("--snapshot-every", type=int, default=50, help="updates between saving a past copy")   # how often
+    p.add_argument("--snapshots", type=int, default=8, help="how many past copies to keep")   # pool size
+    p.add_argument("--global-pool", action="store_true", help="KataGo global pooling in every residual block")   # technique 5
+    p.add_argument("--value-bins", type=int, default=0, help="> 0: classification value head with this many bins (HL-Gauss)")   # extra
+    p.add_argument("--aux", type=float, default=0.0, help="weight of the ownership + final-margin auxiliary losses")   # technique 5
+    p.add_argument("--augment", action="store_true", help="random board rotation/reflection for every minibatch")   # 8-fold symmetry
     p.add_argument("--channels", type=int, default=64, help="width of the network")                      # network size
     p.add_argument("--blocks", type=int, default=4, help="number of residual blocks")                    # network size
     p.add_argument("--board-size", type=int, default=8, help="squares along one side of the board (6, 8, 10 or 12)")   # longer games on bigger boards
@@ -88,6 +103,8 @@ def parse_args():
     p.add_argument("--graph", action="store_true", help="speed-up: replay the play phase as a CUDA graph")   # switch 2
     p.add_argument("--overlap", action="store_true", help="speed-up: play on its own CUDA stream while learning")   # switch 3
     p.add_argument("--gpus", type=int, default=1, help="speed-up: number of GPUs to use")                # switch 4
+    p.add_argument("--sync", choices=["step", "update"], default="step",                                 # how several GPUs agree
+                   help="step: average gradients at every small step; update: each GPU steps on its own, weights averaged once per update")   # (local SGD)
     p.add_argument("--eval-every", type=int, default=100, help="updates between strength checks (0 = never)")   # how often to play random
     p.add_argument("--eval-games", type=int, default=1024, help="games per strength check")              # size of each check
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="cuda or cpu")   # where to run
@@ -96,6 +113,21 @@ def parse_args():
     p.add_argument("--resume", default="", help="checkpoint file to continue from")                      # to continue a run in a new job
     p.add_argument("--time-limit", type=float, default=0, help="stop cleanly after this many minutes (0 = no limit)")   # for 45-minute jobs
     return p.parse_args()                                                                                # the options as an object
+
+
+def make_net(args, device):
+    """The network with the options chosen on the command line."""
+    return OthelloNet(args.channels, args.blocks, args.board_size, global_pool=args.global_pool,   # size and pooling
+                      value_bins=args.value_bins, aux_heads=args.aux > 0).to(device)   # value head and auxiliary heads
+
+
+def copy_vector_into(vector, net):
+    """Copy a flat weight vector into a network IN PLACE (so a recorded CUDA graph still sees the same memory)."""
+    offset = 0                                                       # where the next tensor starts in the vector
+    for p in net.parameters():                                       # every weight tensor
+        n = p.numel()                                                # how many numbers it holds
+        p.data.copy_(vector[offset:offset + n].view_as(p))           # copy them over
+        offset += n                                                  # move on
 
 
 class Rollout:
@@ -108,6 +140,7 @@ class Rollout:
         self.rewards = torch.zeros(steps, games, device=device)                             # the result, where a game ended
         self.dones = torch.zeros(steps, games, dtype=torch.bool, device=device)             # where a game ended
         self.logp = torch.zeros(steps, games, device=device)                                # log-probability the actor gave the move it played
+        self.own = torch.ones(steps, games, dtype=torch.bool, device=device)                # False where a frozen past copy made the move
 
     def copy_from(self, other):
         """Copy another rollout into this one (the memory stays where it is, only the numbers move)."""
@@ -117,6 +150,7 @@ class Rollout:
         self.rewards.copy_(other.rewards)    # results
         self.dones.copy_(other.dones)        # game ends
         self.logp.copy_(other.logp)          # how likely the actor thought each move was
+        self.own.copy_(other.own)            # which moves the learning network made
 
 
 class Worker:
@@ -128,10 +162,17 @@ class Worker:
         self.args = args                                                  # the options
         self.learner = learner                                            # the network being trained (a replica on GPUs after the first)
         with self.on_device():                                            # make this worker's GPU the current one
-            self.actor = OthelloNet(args.channels, args.blocks, args.board_size).to(device)   # the network that plays
+            self.actor = make_net(args, device)                          # the network that plays
             self.actor.load_state_dict(learner.state_dict())              # start with the learner's weights
             self.actor.requires_grad_(False)                              # the actor never needs gradients
             self.env = OthelloEnv(args.games, device, board_size=args.board_size)   # the games
+            self.past = int(args.past_frac * args.games)                  # games 0 .. past-1 are played against a frozen past copy
+            self.snap = make_net(args, device) if self.past else None     # that past copy
+            if self.snap is not None:                                     # it exists
+                self.snap.load_state_dict(learner.state_dict())           # start as the current network
+                self.snap.requires_grad_(False)                           # it never learns
+            self.snap_colour = (torch.arange(max(self.past, 1), device=device) % 2).to(torch.int32)   # the past copy plays black in even games, white in odd
+            self.pool = []                                                # saved past copies, as flat weight vectors
             self.env.reset()                                              # every game at the start position
             self.played = Rollout(args.rollout, args.games, device, args.board_size)   # the rollout the actor is writing
             self.data = Rollout(args.rollout, args.games, device, args.board_size)     # the rollout the learner is reading
@@ -162,7 +203,15 @@ class Worker:
             buf.mask[t].copy_(env.mask)                                   # remember which actions were legal
             with self.autocast():                                         # optionally in 16-bit floats
                 logits, _ = self.actor(buf.obs[t])                        # ONE forward pass for all the games
-            actions, log_probs = sample_actions(logits.float(), buf.mask[t])   # the actor picks a legal action for every game
+            logits = logits.float()                                       # full precision for sampling
+            if self.past:                                                 # some games are against a past copy
+                with self.autocast():                                     # optionally in 16-bit floats
+                    snap_logits, _ = self.snap(buf.obs[t][:self.past])    # the past copy looks at those games
+                snap_turn = env.side[:self.past] == self.snap_colour       # games where it is the past copy's turn
+                logits = torch.cat([torch.where(snap_turn[:, None], snap_logits.float(), logits[:self.past]),   # its move there,
+                                    logits[self.past:]])                  # the learning network's move everywhere else
+                buf.own[t][:self.past].copy_(~snap_turn)                  # remember which moves were not the learner's
+            actions, log_probs = sample_actions(logits, buf.mask[t])     # the actor picks a legal action for every game
             buf.actions[t].copy_(actions)                                 # remember the actions
             buf.logp[t].copy_(log_probs.gather(1, actions.unsqueeze(1)).squeeze(1))   # and how likely the actor thought each one was
             env.step(actions)                                             # the CUDA kernel moves every game forward
@@ -186,6 +235,14 @@ class Worker:
         with self.on_device():                                            # this worker's GPU
             self.data.copy_from(self.played)                              # the learner gets its own copy of the rollout
             self.actor.load_state_dict(self.learner.state_dict())         # the actor gets the newest weights (copied in place)
+            if self.past and self.pool:                                   # past copies exist
+                pick = self.pool[torch.randint(len(self.pool), (1,)).item()]   # one at random for this rollout
+                copy_vector_into(pick, self.snap)                         # load it in place
+
+    def add_snapshot(self):
+        """Save the current learning network as a past copy (keeping the most recent --snapshots)."""
+        self.pool.append(parameters_to_vector(self.learner.parameters()).detach().clone())   # a frozen copy of the weights
+        self.pool = self.pool[-self.args.snapshots:]                  # forget the oldest ones
 
     def learn(self, scaler):
         """LEARN: compute the loss on this worker's rollout and its gradients. Returns the three loss parts."""
@@ -210,54 +267,146 @@ class Worker:
             scaler.scale(loss).backward()                                 # gradients (the scaler keeps 16-bit gradients from vanishing)
         return policy_loss.detach(), value_loss.detach(), entropy.detach(), buf.dones.sum()   # numbers for the log, still on the GPU
 
-    def learn_minibatches(self, optimizer, scaler):
-        """LEARN with many small steps: --epochs passes over the rollout, each split into --minibatches steps.
+    def prepare_minibatches(self):
+        """Before the small steps: fix every target for this worker's rollout.
 
-        Steps after the first learn from moves played by slightly older weights, so the policy part
-        uses the PPO correction: ratio = (probability of the move now) / (probability when it was played),
-        and the push is capped once the ratio leaves 1 +/- --clip.
-        Returns (policy loss, value loss, entropy, finished games, optimizer steps taken).
+        - value targets: TD(lambda) with --lam; advantages: TD(lambda) with --adv-lam (if given) minus the critic
+        - which moves the learning network made (moves by a frozen past copy are not trained on)
+        - with --aux: the final owner of every square and the final disc margin, for positions whose
+          game ended inside this rollout (other positions are masked out)
+        The policy part uses the PPO correction (see minibatch_grad): ratio = (probability of the move
+        now) / (probability when it was played), capped once it leaves 1 +/- --clip.
         """
         args, buf = self.args, self.data                                  # short names
-        T, N = args.rollout, args.games                                   # steps and games
+        T, N, S = args.rollout, args.games, args.board_size               # steps, games, board side
         with self.on_device():                                            # this worker's GPU
             with torch.no_grad():                                         # the targets are fixed before learning starts
                 with self.autocast():                                     # optionally in 16-bit floats
-                    _, value = self.learner(buf.obs.view((T + 1) * N, 3, args.board_size, args.board_size))   # the critic on every position of the rollout
+                    _, value = self.learner(buf.obs.view((T + 1) * N, 3, S, S))   # the critic on every position of the rollout
                 value = value.float().view(T + 1, N)                      # one estimate per step and game
-                targets = lambda_targets(value[:T], buf.rewards, buf.dones, value[T],   # TD(lambda) targets
-                                         n=args.n_step, lam=args.lam, mode=args.target)   # (same as in learn())
-                advantage = (targets - value[:T]).reshape(T * N)          # how much better things went than the critic expected
-            obs = buf.obs[:T].reshape(T * N, 3, args.board_size, args.board_size)   # every position played, one row each
-            mask = buf.mask.reshape(T * N, -1)                            # their legal actions
-            acts = buf.actions.reshape(T * N, 1)                          # the moves that were played
-            old_logp = buf.logp.reshape(T * N)                            # how likely the actor thought those moves were
-            targets = targets.reshape(T * N)                              # the critic's targets, one per position
-            size = (T * N) // args.minibatches                            # positions per optimizer step
-            steps = 0                                                     # optimizer steps taken
-            for _ in range(args.epochs):                                  # passes over the rollout
-                order = torch.randperm(T * N, device=self.device)         # a new random order each pass
-                for k in range(args.minibatches):                         # one optimizer step per minibatch
-                    idx = order[k * size:(k + 1) * size]                  # the positions in this minibatch
-                    with self.autocast():                                 # optionally in 16-bit floats
-                        logits, v = self.learner(obs[idx])                # forward pass on the minibatch
-                    log_probs = masked_log_probs(logits.float(), mask[idx])   # the learner's policy, illegal moves removed
-                    new_logp = log_probs.gather(1, acts[idx]).squeeze(1)  # log-probability of the played move now
-                    ratio = torch.exp(new_logp - old_logp[idx])           # now vs when it was played
-                    adv = advantage[idx]                                  # this minibatch's advantages
-                    clipped = torch.clamp(ratio, 1 - args.clip, 1 + args.clip)   # the ratio, kept near 1
-                    policy_loss = -torch.min(ratio * adv, clipped * adv).mean()  # PPO: never push further than the capped ratio allows
-                    value_loss = F.mse_loss(v.float(), targets[idx])      # pull the critic towards the targets
-                    entropy = policy_entropy(log_probs, mask[idx]).mean() # how undecided the policy is
-                    loss = policy_loss + args.value_coef * value_loss - args.entropy * entropy   # the same three parts as before
-                    optimizer.zero_grad(set_to_none=True)                 # forget the last step's gradients
-                    scaler.scale(loss).backward()                         # new gradients
-                    scaler.unscale_(optimizer)                            # undo the 16-bit scaling before measuring them
-                    torch.nn.utils.clip_grad_norm_(self.learner.parameters(), args.grad_clip)   # limit their size
-                    scaler.step(optimizer)                                # change the weights
-                    scaler.update()                                       # let the scaler adjust itself
-                    steps += 1                                            # one more optimizer step
-        return policy_loss.detach(), value_loss.detach(), entropy.detach(), buf.dones.sum(), steps   # numbers for the log
+                targets = lambda_targets(value[:T], buf.rewards, buf.dones, value[T],   # value targets: TD(lambda)
+                                         n=args.n_step, lam=args.lam, mode=args.target)   # with --lam
+                adv_targets = targets if args.adv_lam is None else lambda_targets(   # advantage targets: the same,
+                    value[:T], buf.rewards, buf.dones, value[T], n=args.n_step, lam=args.adv_lam, mode=args.target)   # or their own lambda
+                self.mb_adv = (adv_targets - value[:T]).reshape(T * N)    # how much better things went than the critic expected
+                if args.aux > 0:                                          # auxiliary targets from games that ended here
+                    own_t, margin_t, valid = self.final_board_targets()   # see below
+                    self.mb_own_t = own_t.reshape(T * N, S * S)           # final owner of every square, per position
+                    self.mb_margin_t = margin_t.reshape(T * N)            # final disc margin, per position
+                    self.mb_aux_valid = valid.reshape(T * N)              # which positions have these targets
+            self.mb_obs = buf.obs[:T].reshape(T * N, 3, S, S)             # every position played, one row each
+            self.mb_mask = buf.mask.reshape(T * N, -1)                    # their legal actions
+            self.mb_acts = buf.actions.reshape(T * N, 1)                  # the moves that were played
+            self.mb_old_logp = buf.logp.reshape(T * N)                    # how likely the actor thought those moves were
+            self.mb_targets = targets.reshape(T * N)                      # the critic's targets, one per position
+            self.mb_own = buf.own.reshape(T * N)                          # which moves the learning network itself made
+
+    @torch.no_grad()                                                      # targets need no gradients
+    def final_board_targets(self):
+        """Final owner of every square (+1 mover, -1 opponent) and final disc margin, for every position whose
+        game ended inside this rollout. The final board is rebuilt from the last position and the last move
+        (the environment restarts finished games straight away). Going back in time, the point of view
+        flips at every step, because the player to move changes on every step (passes included)."""
+        args, buf = self.args, self.data                                  # short names
+        T, N, S = args.rollout, args.games, args.board_size               # steps, games, board side
+        own_t = torch.zeros(T, N, S * S, device=self.device)              # targets for every step and game
+        margin_t = torch.zeros(T, N, device=self.device)                  # (zero where unknown)
+        valid = torch.zeros(T, N, dtype=torch.bool, device=self.device)   # which entries are known
+        carry_own = torch.zeros(N, S * S, device=self.device)             # the target one step later, per game
+        carry_margin = torch.zeros(N, device=self.device)                 # (same, for the margin)
+        carry_valid = torch.zeros(N, dtype=torch.bool, device=self.device)   # whether it is known
+        for t in reversed(range(T)):                                      # from the last step back to the first
+            carry_own, carry_margin = -carry_own, -carry_margin           # one step earlier, the other player is to move
+            done = buf.dones[t].nonzero().flatten()                       # games that ended on this step
+            if done.numel():                                              # at least one
+                played = torch.zeros(done.numel(), S * S + 1, dtype=torch.bool, device=self.device)   # one move per game:
+                played[torch.arange(done.numel(), device=self.device), buf.actions[t][done]] = True   # the move that ended it
+                _, _, final, _, _, _ = children(buf.obs[t][done], played) # the final boards, seen by the player after the last mover
+                last_mover = (final[:, 1] - final[:, 0]).flatten(1)       # +1 = owned by the player who moved at step t
+                carry_own[done] = last_mover                              # that is the target at step t
+                carry_margin[done] = last_mover.sum(dim=1) / (S * S)      # final disc margin, scaled to -1..+1
+                carry_valid[done] = True                                  # now known for these games
+            own_t[t], margin_t[t], valid[t] = carry_own, carry_margin, carry_valid   # store this step's targets
+        return own_t, margin_t, valid                                     # all of them
+
+    def new_order(self):
+        """A fresh random order of this worker's rollout positions (one per pass)."""
+        n = self.args.rollout * self.args.games                           # positions in the rollout
+        return torch.randperm(n, device=self.device)                      # shuffled position numbers, on this GPU
+
+    def symmetry(self, obs, mask, acts, own_t):
+        """One random rotation/reflection of the board, applied to positions, masks, moves and ownership targets."""
+        S = self.args.board_size                                          # board side
+        k = int(torch.randint(4, (1,)))                                   # quarter turns: 0..3
+        flip = bool(torch.randint(2, (1,)))                               # mirror or not
+        grid = torch.arange(S * S, device=self.device).view(S, S)         # square numbers laid out as a board
+        grid = torch.rot90(grid, k, (0, 1))                               # turned
+        if flip:                                                          # and maybe mirrored
+            grid = grid.flip(1)                                           # left-right
+        src = grid.flatten()                                              # new square i shows old square src[i]
+        dst = torch.empty_like(src)                                       # and the other way round:
+        dst[src] = torch.arange(S * S, device=self.device)                # old square j moves to dst[j]
+        obs = obs.flatten(2)[:, :, src].view_as(obs)                      # every input plane, rearranged
+        mask = torch.cat([mask[:, :S * S][:, src], mask[:, S * S:]], dim=1)   # legal squares rearranged, pass unchanged
+        sq = acts.squeeze(1)                                              # the moves played
+        acts = torch.where(sq < S * S, dst[sq.clamp(max=S * S - 1)], sq).unsqueeze(1)   # squares move, pass stays pass
+        if own_t is not None:                                             # ownership targets
+            own_t = own_t[:, src]                                         # rearranged like the board
+        return obs, mask, acts, own_t                                     # the transformed minibatch
+
+    def minibatch_grad(self, idx, scaler, value_only=False):
+        """Loss and gradients (left in this worker's learner) for the positions idx of the rollout.
+        value_only=True: only the value (and auxiliary) losses, for the extra PPG passes.
+        Returns (policy loss, value loss, entropy), detached, for the log."""
+        args = self.args                                                  # short name
+        with self.on_device():                                            # this worker's GPU
+            obs, mask, acts = self.mb_obs[idx], self.mb_mask[idx], self.mb_acts[idx]   # this minibatch
+            own_t = self.mb_own_t[idx] if args.aux > 0 else None          # its ownership targets, if used
+            if args.augment:                                              # random rotation/reflection
+                obs, mask, acts, own_t = self.symmetry(obs, mask, acts, own_t)   # applied to everything consistently
+            with self.autocast():                                         # optionally in 16-bit floats
+                logits, v = self.learner(obs)                             # forward pass on the minibatch
+            targets = self.mb_targets[idx]                                # the critic's targets
+            if args.value_bins:                                           # classification value head
+                value_loss = hl_gauss_loss(self.learner.last_value_logits, targets)   # HL-Gauss cross-entropy
+            else:                                                         # ordinary value head
+                value_loss = F.mse_loss(v.float(), targets)               # squared error
+            loss = args.value_coef * value_loss                           # the critic's part
+            if args.aux > 0:                                              # auxiliary heads
+                own_p, margin_p = self.learner.last_aux                   # their predictions
+                ok = self.mb_aux_valid[idx].float()                       # positions with known targets
+                n_ok = ok.sum().clamp_min(1.0)                            # how many
+                aux = (((own_p.float() - own_t) ** 2).mean(dim=1) * ok).sum() / n_ok   # ownership error
+                aux = aux + (((margin_p.float() - self.mb_margin_t[idx]) ** 2) * ok).sum() / n_ok   # plus margin error
+                loss = loss + args.aux * aux                              # added with its weight
+            log_probs = masked_log_probs(logits.float(), mask)            # the learner's policy, illegal moves removed
+            entropy = policy_entropy(log_probs, mask).mean()              # how undecided the policy is
+            policy_loss = torch.zeros((), device=self.device)             # stays 0 on value-only passes
+            if not value_only:                                            # the policy part
+                own = self.mb_own[idx].float()                            # 1 = a move the learning network made
+                new_logp = log_probs.gather(1, acts).squeeze(1)           # log-probability of the played move now
+                ratio = torch.exp(new_logp - self.mb_old_logp[idx])       # now vs when it was played
+                adv = self.mb_adv[idx]                                    # this minibatch's advantages
+                clipped = torch.clamp(ratio, 1 - args.clip, 1 + args.clip)   # the ratio, kept near 1
+                ppo = -torch.min(ratio * adv, clipped * adv)              # PPO: never push further than the capped ratio allows
+                policy_loss = (ppo * own).sum() / own.sum().clamp_min(1.0)   # only the learning network's own moves
+                loss = loss + policy_loss - args.entropy * entropy        # plus the exploration bonus
+                if args.teacher > 0:                                      # the one-move all-children target
+                    n_t = max(1, int(args.teacher_frac * obs.shape[0]))   # how many positions get it
+                    q = one_ply_q(self.actor, obs[:n_t], mask[:n_t], self.autocast())   # value of every legal move (previous weights)
+                    legal = torch.isfinite(q)                             # where a move exists
+                    prior = log_probs[:n_t].detach().exp()                # the current policy, as the prior
+                    q0 = torch.where(legal, q, torch.zeros_like(q))       # q with zeros where illegal
+                    base = (prior * q0).sum(dim=1, keepdim=True)          # expected value under the prior
+                    boost = torch.clamp(args.teacher_beta * (q0 - base), -args.teacher_clip, args.teacher_clip)   # CMPO: capped advantage
+                    target = (log_probs[:n_t].detach() + boost).masked_fill(~legal, float("-inf"))   # prior x exp(boost), in logs
+                    target = F.log_softmax(target, dim=1)                 # normalised teacher distribution
+                    t_p = target.exp()                                    # its probabilities
+                    kl = (t_p * (target.masked_fill(~legal, 0.0) - log_probs[:n_t].masked_fill(~legal, 0.0))).sum(dim=1).mean()   # KL(teacher || policy)
+                    loss = loss + args.teacher * kl                       # pull the policy towards the teacher
+            self.learner.zero_grad(set_to_none=True)                      # forget the last step's gradients
+            scaler.scale(loss).backward()                                 # new gradients (scaled for 16-bit safety)
+        return policy_loss.detach(), value_loss.detach(), entropy.detach()   # numbers for the log
 
     def wait(self):
         """Block until this worker's GPU has finished everything that was queued."""
@@ -273,6 +422,7 @@ def save_checkpoint(path, net, optimizer, state, args):
                 "channels": net.channels,             # network width, so it can be rebuilt
                 "blocks": net.blocks,                 # network depth, so it can be rebuilt
                 "board_size": net.board_size,         # board size, so it can be rebuilt
+                "net_config": net.config,             # every network option, so it can be rebuilt exactly
                 "args": vars(args)}, path)            # the options the run was started with
 
 
@@ -286,7 +436,7 @@ def main():
     devices = [torch.device("cuda", i) for i in range(gpus)] if use_cuda else [torch.device("cpu")]   # one device per worker
     os.makedirs(args.out, exist_ok=True)                             # make sure the output folder exists
 
-    net = OthelloNet(args.channels, args.blocks, args.board_size).to(devices[0])   # THE network being trained (lives on the first device)
+    net = make_net(args, devices[0])                                 # THE network being trained (lives on the first device)
     optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)       # the rule that changes the weights
     scaler = torch.amp.GradScaler("cuda", enabled=args.amp and use_cuda)   # needed for 16-bit training; does nothing otherwise
     state = {"update": 0, "games": 0, "steps": 0, "seconds": 0.0}    # counters that survive a restart
@@ -299,15 +449,15 @@ def main():
 
     workers = []                                                     # one worker per device
     for i, dev in enumerate(devices):                                # build them
-        replica = net if i == 0 else OthelloNet(args.channels, args.blocks, args.board_size).to(dev)   # the first worker trains THE network directly
+        replica = net if i == 0 else make_net(args, dev)             # the first worker trains THE network directly
         if i > 0:                                                    # the others train a copy of it
             replica.load_state_dict(net.state_dict())                # same weights to start with
         workers.append(Worker(dev, replica, args))                   # games, actor, buffers, stream, graph
+    optimizers = [optimizer] + [torch.optim.Adam(w.learner.parameters(), lr=args.lr) for w in workers[1:]]   # one optimiser per GPU (used by --sync update)
+    scalers = [scaler] + [torch.amp.GradScaler("cuda", enabled=args.amp and use_cuda) for _ in workers[1:]]   # one 16-bit scaler per GPU
     N, T = args.games, args.rollout                                  # short names
     moves_per_update = gpus * N * T                                  # moves played (and learned from) per update
     many_steps = args.minibatches > 1 or args.epochs > 1             # learn with many small steps instead of one big one
-    if many_steps and gpus > 1:                                      # that path is written for one GPU
-        raise SystemExit("--minibatches/--epochs above 1 need --gpus 1")   # stop with a clear message
     if many_steps and (N * T) % args.minibatches:                    # every minibatch must be the same size
         raise SystemExit(f"--minibatches must divide games x rollout = {N * T}")   # stop with a clear message
     switches = [name for name, on in (("amp", args.amp), ("graph", args.graph), ("overlap", args.overlap)) if on and use_cuda]   # which speed-ups are on
@@ -338,17 +488,57 @@ def main():
             w.swap()                                                 # rollout -> learner, newest weights -> actor
         for w in workers:                                            # 2. PLAY on every device
             w.start_play()                                           # queued; the GPUs work on it while Python carries on
-        if many_steps:                                               # 3. LEARN with many small steps (one GPU)
-            s = workers[0].learn_minibatches(optimizer, scaler)      # all the optimizer steps happen in here
-            stats = [s[:4]]                                          # losses, entropy and finished games, like learn()
-            state["optimizer_steps"] = state.get("optimizer_steps", 0) + s[4]   # count the steps
+        if args.lr_decay:                                            # lower the learning rate as the run goes on
+            done_frac = ((time.perf_counter() - run_start) / 60 / args.time_limit) if args.time_limit else state["update"] / args.updates   # share of the run done
+            for opt in optimizers:                                   # every GPU's optimiser
+                for group in opt.param_groups:                       # (one group each)
+                    group["lr"] = args.lr * max(0.1, 1.0 - done_frac)   # linearly down to 10% of the start value
+        if many_steps:                                               # 3. LEARN with many small steps, on every GPU
+            for w in workers:                                        # every GPU...
+                w.prepare_minibatches()                              # ...fixes the targets for its own rollout
+            size = (N * T) // args.minibatches                       # positions per GPU per optimizer step
+            passes = [False] * args.epochs + [True] * args.value_epochs   # policy+value passes, then value-only passes (PPG)
+            for value_only in passes:                                # passes over the rollouts
+                orders = [w.new_order() for w in workers]            # a fresh random order on every GPU
+                for k in range(args.minibatches):                    # one optimizer step per minibatch
+                    parts = [w.minibatch_grad(o[k * size:(k + 1) * size], sc, value_only)   # gradients on every GPU
+                             for w, o, sc in zip(workers, orders, scalers)]   # (each with its own 16-bit scaler)
+                    if args.sync == "step" and gpus > 1:             # average the GPUs' gradients at every step
+                        total = parameters_to_vector([p.grad for p in net.parameters()]).cpu()   # the first GPU's, on the CPU
+                        for w in workers[1:]:                        # every other GPU
+                            total += parameters_to_vector([p.grad for p in w.learner.parameters()]).cpu()   # ONE copy each, through the CPU
+                        vector_to_parameters((total / gpus).to(devices[0]), [p.grad for p in net.parameters()])   # the average, back on the first GPU
+                        stepping = [(net, optimizers[0], scalers[0])]   # only the first GPU's network takes the step...
+                    else:                                            # one GPU, or local steps on every GPU (--sync update)
+                        stepping = [(w.learner, o, sc) for w, o, sc in zip(workers, optimizers, scalers)]   # every GPU steps on its own
+                    for model, opt, sc in stepping:                  # take the step(s)
+                        sc.unscale_(opt)                             # undo the 16-bit scaling before measuring the gradients
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)   # limit their size
+                        sc.step(opt)                                 # change the weights
+                        sc.update()                                  # let the scaler adjust itself
+                    if args.sync == "step" and gpus > 1:             # ...and every GPU gets its new weights
+                        weights = parameters_to_vector(net.parameters()).detach().cpu()   # the new weights, on the CPU
+                        for w in workers[1:]:                        # every other GPU
+                            copy_vector_into(weights.to(w.device), w.learner)   # ONE copy each
+                    state["optimizer_steps"] = state.get("optimizer_steps", 0) + 1   # count the step
+            if args.sync == "update" and gpus > 1:                   # local steps: average the weights once per update
+                total = parameters_to_vector(net.parameters()).detach().cpu()   # the first GPU's weights, on the CPU
+                for w in workers[1:]:                                # every other GPU
+                    total += parameters_to_vector(w.learner.parameters()).detach().cpu()   # ONE copy each, through the CPU
+                average = total / gpus                               # the mean of all GPUs' weights
+                for w in workers:                                    # every GPU (the first one included)
+                    copy_vector_into(average.to(w.device), w.learner)   # takes the average
+            stats = [(p[0], p[1], p[2], w.data.dones.sum()) for p, w in zip(parts, workers)]   # last step's losses, and finished games
+            if args.past_frac > 0 and state["update"] % args.snapshot_every == 0:   # time to save a past copy
+                for w in workers:                                    # on every GPU
+                    w.add_snapshot()                                 # keep the current network as a future opponent
         else:                                                        # 3. LEARN with one step per update (the original way)
             for w in workers:                                        # forget the gradients of the last update
                 w.learner.zero_grad(set_to_none=True)                # on every replica
             stats = [w.learn(scaler) for w in workers]               # LEARN on every device (also queued, device by device)
             state["optimizer_steps"] = state.get("optimizer_steps", 0) + 1   # one step per update
 
-        if gpus > 1:                                                 # bring the other GPUs' gradients to the first one
+        if gpus > 1 and not many_steps:                              # bring the other GPUs' gradients to the first one (one-step path)
             total = parameters_to_vector([p.grad for p in net.parameters()])   # the first GPU's gradients as ONE long vector
             for w in workers[1:]:                                    # every other GPU
                 flat = parameters_to_vector([p.grad for p in w.learner.parameters()])   # its gradients as one long vector
@@ -359,7 +549,7 @@ def main():
             torch.nn.utils.clip_grad_norm_(net.parameters(), args.grad_clip)   # limit the gradient size
             scaler.step(optimizer)                                   # change the weights
             scaler.update()                                          # let the scaler adjust itself
-        if gpus > 1:                                                 # give every other GPU the new weights
+        if gpus > 1 and not many_steps:                              # give every other GPU the new weights (one-step path)
             weights = parameters_to_vector(net.parameters()).detach().cpu()   # all the weights as ONE long vector, brought to the CPU
             for w in workers[1:]:                                    # every other GPU
                 vector_to_parameters(weights.to(w.device), w.learner.parameters())   # ONE copy CPU -> GPU, then written into its replica

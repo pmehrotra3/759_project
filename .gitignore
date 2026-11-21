@@ -31,3 +31,6 @@ __pycache__/
 interface/bench_throughput
 # Jeffrey's single-game search test, built by alphazero/Makefile
 alphazero/test_mcts
+# Literature research notes and reports (kept on disk, not in git)
+research_notes/
+reports/

@@ -33,7 +33,7 @@ import torch      # tensors
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the project folder
 sys.path.insert(0, os.path.join(ROOT, "interface"))                     # so "from net import ..." works
 
-from net import OthelloNet                              # the shared network
+from net import OthelloNet, net_from_checkpoint                              # the shared network
 from match import NetAgent, RandomAgent, play_match     # agents and the match runner
 from elo import fit_elo                                 # results -> ratings
 from flops import tdzero_flops_per_move                 # compute per self-play move (WarpZero runs that did not record it)
@@ -64,8 +64,7 @@ def main():
     for run in args.runs:                                            # every run
         for f in pick_checkpoints(run, args.max_checkpoints):        # its chosen checkpoints
             ckpt = torch.load(f, map_location=args.device)           # read the file
-            net = OthelloNet(ckpt["channels"], ckpt["blocks"], ckpt.get("board_size", 8)).to(args.device)   # rebuild the network
-            net.load_state_dict(ckpt["model"])                       # with the saved weights
+            net = net_from_checkpoint(ckpt, args.device)   # rebuild the network
             net.eval()                                               # playing mode
             players.append((os.path.basename(f), run, NetAgent(net, greedy=True), ckpt))   # name, run, agent, saved counters
     sizes = {ckpt.get("board_size", 8) for _, _, _, ckpt in players[1:]}   # the board sizes of all checkpoints (old ones are 8 x 8)

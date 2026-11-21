@@ -22,17 +22,18 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the pr
 sys.path.insert(0, os.path.join(ROOT, "interface"))                     # so "from net import ..." works
 sys.path.insert(0, os.path.join(ROOT, "alphazero"))                     # so "from az import ..." works
 
-from net import OthelloNet               # the shared network
-from match import NetAgent, play_match   # network-only agent and the match runner
+from net import OthelloNet, net_from_checkpoint               # the shared network
+from match import NetAgent, OnePlyAgent, play_match   # network-only agent, one-move lookahead agent, and the match runner
 from elo import fit_elo                  # score -> Elo difference
 
 
 def load_agent(path, sims, device):
     """A player from a checkpoint: network only (sims = 0) or network + search."""
     ckpt = torch.load(path, map_location=device)                     # read the file
-    net = OthelloNet(ckpt["channels"], ckpt["blocks"], ckpt.get("board_size", 8)).to(device)    # rebuild the network
-    net.load_state_dict(ckpt["model"])                               # with the saved weights
+    net = net_from_checkpoint(ckpt, device)    # rebuild the network
     net.eval()                                                       # playing mode
+    if sims == -1:                                                   # one-move lookahead with the value network
+        return OnePlyAgent(net), ckpt                                # plays the move whose resulting position looks best
     if sims == 0:                                                    # network only
         return NetAgent(net, greedy=True), ckpt                      # always plays its most likely move
     from az import AlphaZeroAgent                                    # the search (needs alphazero/libaz.so)
@@ -42,7 +43,7 @@ def load_agent(path, sims, device):
 def describe(path, ckpt, sims):
     """A short description of a player for the printout."""
     st = ckpt["state"]                                               # the counters saved with the checkpoint
-    how = "network only" if sims == 0 else f"network + {sims}-simulation search"   # how it plays
+    how = "network only" if sims == 0 else ("one-move value lookahead" if sims == -1 else f"network + {sims}-simulation search")   # how it plays
     return f"{path} ({ckpt.get('agent', 'tdzero')}, {st['seconds']:.0f} s of training, {how})"   # one line
 
 
@@ -50,7 +51,7 @@ def main():
     p = argparse.ArgumentParser(description="Play two checkpoints against each other")   # the option reader
     p.add_argument("a", help="checkpoint of player A")                                    # first player
     p.add_argument("b", help="checkpoint of player B")                                    # second player
-    p.add_argument("--sims-a", type=int, default=0, help="search simulations for A (0 = network only)")   # A's strength setting
+    p.add_argument("--sims-a", type=int, default=0, help="search simulations for A (0 = network only, -1 = one-move value lookahead)")   # A's strength setting
     p.add_argument("--sims-b", type=int, default=0, help="search simulations for B (0 = network only)")   # B's strength setting
     p.add_argument("--games", type=int, default=1000, help="number of games")             # how many games
     p.add_argument("--random-plies", type=int, default=6, help="random opening moves per game")   # makes the games differ

@@ -204,6 +204,55 @@ static inline void envn_step_cpu(const EnvNArrays &e, const int32_t *actions) {
     for (int i = 0; i < e.n; i++) envn_step_one<S>(e, i, actions[i]);   // step each one
 }
 
+// ---------------------------------------------------------------------------
+// Children: the position after each legal move, for one-move lookahead.
+// Each child is described by (parent row, action). The parent is given as
+// network input (plane 0 = the mover's discs, plane 1 = the other player's).
+// The child's network input is written from the point of view of the player
+// to move in the child (the opponent). If the child is a finished game,
+// is_term is set and term_value holds the real result, seen by that player.
+// Works the same on 8 x 8 boards, so the bitboard environment can use it too.
+// ---------------------------------------------------------------------------
+template <int S>
+HD void child_one(const float *parent_obs, int action, float *obs, uint8_t *mask, float *term_value, uint8_t *is_term) {
+    uint8_t c[S * S];                                 // the board, one byte per square
+    for (int sq = 0; sq < S * S; sq++)                // rebuild it from the parent's input planes
+        c[sq] = parent_obs[sq] > 0.5f ? 1 : (parent_obs[S * S + sq] > 0.5f ? 2 : 0);   // 1 = the parent's mover, 2 = the other player
+    if (action != S * S) play_cell<S>(c, action, 1);  // play the move for the parent's mover (a pass changes nothing)
+    int legal = write_outputs_n<S>(c, 2, obs, mask);  // the child's input, seen by the other player (now to move)
+    bool over = (legal == 0 && !has_legal<S>(c, 1));  // neither player can move: the game is over
+    *is_term = over ? 1 : 0;                          // report it
+    *term_value = over ? result_for<S>(c, 2) : 0.0f;  // the real result, seen by the child's mover
+    if (over) mask[S * S] = 1;                        // keep one action "legal" so a network's softmax stays defined
+}
+
+// CPU version: one loop over the children.
+template <int S>
+static inline void children_cpu(int k, const float *parents, const int32_t *parent, const int32_t *action,
+                                float *obs, uint8_t *mask, float *term, uint8_t *is_term) {
+    #pragma omp parallel for schedule(static)         // children are independent
+    for (int j = 0; j < k; j++)                       // every child
+        child_one<S>(parents + (size_t)parent[j] * 3 * S * S, action[j], obs + (size_t)j * 3 * S * S,
+                     mask + (size_t)j * (S * S + 1), term + j, is_term + j);   // its row in every output
+}
+
+#ifdef __CUDACC__ // GPU versions: one thread per game (only when built with nvcc)
+// Kernel: thread j builds child j.
+template <int S>
+__global__ void children_kernel(int k, const float *parents, const int32_t *parent, const int32_t *action,
+                                float *obs, uint8_t *mask, float *term, uint8_t *is_term) {
+    int j = blockIdx.x * blockDim.x + threadIdx.x;    // which child this thread owns
+    if (j < k) child_one<S>(parents + (size_t)parent[j] * 3 * S * S, action[j], obs + (size_t)j * 3 * S * S,
+                            mask + (size_t)j * (S * S + 1), term + j, is_term + j);   // build it
+}
+template <int S>
+static inline void children_gpu(int k, const float *parents, const int32_t *parent, const int32_t *action,
+                                float *obs, uint8_t *mask, float *term, uint8_t *is_term, cudaStream_t stream) {
+    int blocks = (k + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;   // enough blocks for every child
+    children_kernel<S><<<blocks, ENV_THREADS_PER_BLOCK, 0, stream>>>(k, parents, parent, action, obs, mask, term, is_term);   // one thread per child
+}
+#endif // end of the children GPU block
+
 #ifdef __CUDACC__ // GPU versions: one thread per game (only when built with nvcc)
 template <int S>
 __global__ void envn_reset_kernel(EnvNArrays e) {
