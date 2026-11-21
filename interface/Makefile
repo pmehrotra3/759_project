@@ -43,11 +43,13 @@ test_env_cpu: test_env.cu random_player.cuh env.cuh rules.cuh othello.cuh
 	$(CXX) $(CPUFLAGS) test_env.cu -o test_env_cpu
 
 # The environment as a shared library for Python, with the GPU path (needs nvcc, so build this on Euler)
-libothello_env.so: env_lib.cu env.cuh rules.cuh othello.cuh
-	$(NVCC) $(FLAGS) -shared -Xcompiler -fPIC env_lib.cu -o libothello_env.so
+libothello_env.so: env_lib.cu env.cuh othello_n.cuh rules.cuh othello.cuh
+	$(NVCC) $(FLAGS) -shared -Xcompiler -fPIC env_lib.cu -o libothello_env.so.tmp
+	# swap the new library in with one rename: programs already running keep the old file and are not disturbed
+	mv -f libothello_env.so.tmp libothello_env.so
 
 # The same library with only the CPU path (builds on any machine)
-libothello_env_cpu.so: env_lib.cu env.cuh rules.cuh othello.cuh
+libothello_env_cpu.so: env_lib.cu env.cuh othello_n.cuh rules.cuh othello.cuh
 	$(CXX) $(CPUFLAGS) -shared -fPIC env_lib.cu -o libothello_env_cpu.so
 
 # The throughput benchmark: CUDA graphs, OpenMP and multi-GPU (needs nvcc, so build this on Euler)

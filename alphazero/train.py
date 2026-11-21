@@ -57,6 +57,7 @@ def parse_args():
     p.add_argument("--weight-decay", type=float, default=1e-4, help="L2 penalty on the weights")           # as in AlphaZero
     p.add_argument("--channels", type=int, default=64, help="width of the network")                        # same default as WarpZero
     p.add_argument("--blocks", type=int, default=4, help="number of residual blocks")                      # same default as WarpZero
+    p.add_argument("--board-size", type=int, default=8, help="squares along one side of the board (6, 8, 10 or 12)")   # longer games on bigger boards
     p.add_argument("--max-moves", type=int, default=0, help="stop after this many self-play move steps (0 = no limit)")   # length of the run
     p.add_argument("--time-limit", type=float, default=30, help="stop cleanly after this many minutes (0 = no limit)")   # for 45-minute jobs
     p.add_argument("--eval-every", type=float, default=60, help="seconds of training between strength checks and checkpoints")   # by time, so it suits slow and fast runs
@@ -71,11 +72,12 @@ def parse_args():
 class ReplayBuffer:
     """The most recent positions of finished games, with their training targets."""
 
-    def __init__(self, size):
+    def __init__(self, size, board=8):
         self.size = size                                              # how many positions it holds at most
-        self.obs = torch.zeros(size, 3, 8, 8)                         # the positions
-        self.mask = torch.zeros(size, 65, dtype=torch.bool)           # their legal actions
-        self.pi = torch.zeros(size, 65)                               # the search's visit distribution
+        A = board * board + 1                                         # actions per position: every square, plus pass
+        self.obs = torch.zeros(size, 3, board, board)                 # the positions
+        self.mask = torch.zeros(size, A, dtype=torch.bool)            # their legal actions
+        self.pi = torch.zeros(size, A)                                # the search's visit distribution
         self.z = torch.zeros(size)                                    # the final result, seen by the player to move
         self.next = 0                                                 # where the next position goes
         self.count = 0                                                # how many positions are stored
@@ -102,6 +104,7 @@ def save_checkpoint(path, net, optimizer, state, args):
                 "state": dict(state),                 # counters: updates, games, moves, seconds, flops
                 "channels": net.channels,             # network width, so it can be rebuilt
                 "blocks": net.blocks,                 # network depth, so it can be rebuilt
+                "board_size": net.board_size,         # board size, so it can be rebuilt
                 "agent": "alphazero",                 # which method trained it
                 "args": vars(args)}, path)            # the options the run was started with
 
@@ -112,7 +115,7 @@ def main():
     device = torch.device(args.device)                               # where the network runs
     os.makedirs(args.out, exist_ok=True)                             # make sure the output folder exists
 
-    net = OthelloNet(args.channels, args.blocks).to(device)          # the shared network
+    net = OthelloNet(args.channels, args.blocks, args.board_size).to(device)   # the shared network, for this board size
     optimizer = torch.optim.Adam(net.parameters(), lr=args.lr, weight_decay=args.weight_decay)   # the rule that changes the weights
     state = {"update": 0, "games": 0, "steps": 0, "seconds": 0.0, "flops": 0.0}   # counters that survive a restart
     if args.resume:                                                  # continue an earlier run
@@ -123,11 +126,11 @@ def main():
         print(f"resumed from {args.resume} at update {state['update']}")   # say where we are
 
     G = args.games                                                   # short name
-    env = OthelloEnv(G, "cpu")                                       # the games live on the CPU, next to the search trees
+    env = OthelloEnv(G, "cpu", board_size=args.board_size)           # the games live on the CPU, next to the search trees
     env.reset()                                                      # every game at the start position
-    search = BatchedSearch(net, G, args.sims, device)                # one search tree per game
-    buffer = ReplayBuffer(args.buffer)                               # finished positions with their targets
-    f_pos = forward_flops(args.channels, args.blocks)                # FLOPs of one forward pass on one position
+    search = BatchedSearch(net, G, args.sims, device, board_size=args.board_size)   # one search tree per game
+    buffer = ReplayBuffer(args.buffer, args.board_size)              # finished positions with their targets
+    f_pos = forward_flops(args.channels, args.blocks, args.board_size)   # FLOPs of one forward pass on one position
     ply = torch.zeros(G, dtype=torch.long)                           # moves played so far in each game
     history = [[] for _ in range(G)]                                 # per game: (obs, mask, pi, side) of every position so far
     print(f"{G} games x {args.sims} simulations per move on {device} | network {count_parameters(net):,} weights")   # the setup
@@ -207,7 +210,7 @@ def main():
         used_min = (time.perf_counter() - run_start) / 60            # minutes this job has been running
         stop = (args.max_moves and move_step >= args.max_moves) or (args.time_limit and used_min > args.time_limit)   # time to stop?
         if state["seconds"] >= next_eval or stop:                    # time for a strength check and a checkpoint
-            r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, device)   # network alone (no search) vs random
+            r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, device, board_size=args.board_size)   # network alone (no search) vs random
             score = r["score"]                                       # wins + half the draws, as a fraction
             print(f"  {state['seconds']:7.1f} s: vs random {r['wins']} wins, {r['draws']} draws, {r['losses']} losses "
                   f"(score {score:.3f}) | buffer {buffer.count}", flush=True)   # show it

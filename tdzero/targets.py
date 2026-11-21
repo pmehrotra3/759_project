@@ -24,6 +24,39 @@
 import torch   # tensors
 
 
+def all_step_targets(values, rewards, dones, last_value, n=3):
+    """The 1-step, 2-step, ..., n-step targets for every step (same inputs as n_step_targets).
+
+    Returns a list of n tensors [T, N]: element k-1 is the k-step target.
+    If a game ends within k steps, every target from k on is the real result.
+    """
+    with torch.no_grad():                                           # targets are fixed numbers, not something to differentiate
+        steps = values.shape[0]                                     # T, the number of steps in the rollout
+        g = torch.cat([values, last_value.unsqueeze(0)], dim=0)     # the "0-step target": the critic's own estimate
+        out = []                                                    # the k-step targets, k = 1..n
+        for _ in range(n):                                          # each pass looks ONE step further ahead
+            ahead = torch.where(dones, rewards, -g[1:])             # ended here: the real result; else: MINUS the target one step on
+            g = torch.cat([ahead, last_value.unsqueeze(0)], dim=0)  # past the end of the rollout there is only the last estimate
+            out.append(g[:steps])                                   # keep this k-step target
+        return out                                                  # [G1, G2, ..., Gn]
+
+
+def lambda_targets(values, rewards, dones, last_value, n=3, lam=0.8, mode="lambda"):
+    """TD(lambda) target: a weighted average of the 1-step .. n-step targets.
+
+    mode "lambda": weights (1-lam), (1-lam)*lam, ..., and lam^(n-1) for the n-step target
+                   (the usual TD(lambda) return, cut off after n steps; the weights add up to 1).
+                   lam = 0 gives the 1-step target, lam = 1 gives the n-step target.
+    mode "mean"  : the plain average of the n targets (each weighted 1/n).
+    """
+    targets = all_step_targets(values, rewards, dones, last_value, n)   # G1 .. Gn
+    if mode == "mean":                                              # plain average
+        weights = [1.0 / n] * n                                     # equal weight on each
+    else:                                                           # TD(lambda)
+        weights = [(1 - lam) * lam ** (k - 1) for k in range(1, n)] + [lam ** (n - 1)]   # the n-step target takes the rest
+    return sum(w * g for w, g in zip(weights, targets))             # the weighted average
+
+
 def n_step_targets(values, rewards, dones, last_value, n=3):
     """Compute the n-step TD target for every step of a rollout.
 

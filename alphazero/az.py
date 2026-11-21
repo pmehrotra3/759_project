@@ -42,6 +42,16 @@ def _load_library():
     lib.az_select.restype = ctypes.c_int                              # 1 if a tree ran out of room
     lib.az_backup.argtypes = [_PTR] * 3                               # handle, priors, values
     lib.az_visits.argtypes = [_PTR] * 2                               # handle, visits
+    lib.azn_create.restype = _PTR                                     # the S x S version: azn_create returns a handle
+    lib.azn_create.argtypes = [ctypes.c_int, ctypes.c_int]            # it takes the board size and the number of games
+    lib.azn_destroy.argtypes = [_PTR]                                 # azn_destroy takes the handle
+    lib.azn_max_simulations.restype = ctypes.c_int                    # returns an int
+    lib.azn_set_roots.argtypes = [_PTR] * 4                           # handle, root_obs, obs, mask
+    lib.azn_expand_roots.argtypes = [_PTR] * 2                        # handle, priors
+    lib.azn_select.argtypes = [_PTR] * 4                              # handle, obs, mask, terminal
+    lib.azn_select.restype = ctypes.c_int                             # 1 if a tree ran out of room
+    lib.azn_backup.argtypes = [_PTR] * 3                              # handle, priors, values
+    lib.azn_visits.argtypes = [_PTR] * 2                              # handle, visits
     return lib                                                        # ready to call
 
 
@@ -53,26 +63,38 @@ def _addr(t):
 class BatchedSearch:
     """AlphaZero search for many games at once: trees on the CPU, network on the GPU."""
 
-    def __init__(self, net, num_games, simulations, device, dirichlet_alpha=0.3, noise_weight=0.25):
+    def __init__(self, net, num_games, simulations, device, dirichlet_alpha=0.3, noise_weight=0.25,
+                 board_size=8, generic=False):
         self.lib = _load_library()                                    # the compiled trees
-        if simulations > self.lib.az_max_simulations():               # a tree has a fixed amount of room
-            raise ValueError(f"at most {self.lib.az_max_simulations()} simulations per search (MAX_NODES in mcts.cuh)")   # say so
+        self.size = board_size                                        # squares along one side of the board
+        self.generic = generic or board_size != 8                     # True: the S x S search (mcts_n.cuh); False: Jeffrey's 8 x 8 one
+        self.A = board_size * board_size + 1                          # actions per position: every square, plus pass
+        p = "azn_" if self.generic else "az_"                          # which set of library functions to call
+        self._set_roots, self._expand_roots = getattr(self.lib, p + "set_roots"), getattr(self.lib, p + "expand_roots")   # the calls...
+        self._select, self._backup = getattr(self.lib, p + "select"), getattr(self.lib, p + "backup")                     # ...for this
+        self._visits, self._destroy = getattr(self.lib, p + "visits"), getattr(self.lib, p + "destroy")                   # ...board size
+        limit = self.lib.azn_max_simulations() if self.generic else self.lib.az_max_simulations()   # room in a tree
+        if simulations > limit:                                       # a tree has a fixed amount of room
+            raise ValueError(f"at most {limit} simulations per search")   # say so
         self.net = net                                                # the shared policy/value network
         self.n = num_games                                            # how many games are searched together
         self.sims = simulations                                       # simulations per move
         self.device = torch.device(device)                            # where the network runs
         self.alpha = dirichlet_alpha                                  # how "spiky" the root exploration noise is
         self.noise_weight = noise_weight                              # how much of the root prior is noise
-        self.handle = self.lib.az_create(num_games)                   # one tree per game
-        self.obs = torch.zeros(num_games, 3, 8, 8)                    # positions handed to the network (CPU)
-        self.mask = torch.zeros(num_games, NUM_ACTIONS, dtype=torch.uint8)   # their legal actions (CPU)
+        self.handle = self.lib.azn_create(board_size, num_games) if self.generic else self.lib.az_create(num_games)   # one tree per game
+        if not self.handle:                                           # the library refused the board size
+            raise ValueError(f"board size {board_size} is not supported (6, 8, 10 or 12)")   # say so
+        S = board_size                                                # short name
+        self.obs = torch.zeros(num_games, 3, S, S)                    # positions handed to the network (CPU)
+        self.mask = torch.zeros(num_games, self.A, dtype=torch.uint8) # their legal actions (CPU)
         self.terminal = torch.zeros(num_games, dtype=torch.uint8)     # which leaves are finished games
-        self.visits = torch.zeros(num_games, NUM_ACTIONS)             # the answer
+        self.visits = torch.zeros(num_games, self.A)                  # the answer
         self.evaluations = 0                                          # network evaluations done (for FLOP counting)
 
     def __del__(self):
-        if getattr(self, "handle", None):                             # only if az_create succeeded
-            self.lib.az_destroy(self.handle)                          # free the trees
+        if getattr(self, "handle", None):                             # only if the trees were made
+            self._destroy(self.handle)                                # free them
 
     @torch.no_grad()                                                  # searching needs no gradients
     def _evaluate(self):
@@ -88,8 +110,8 @@ class BatchedSearch:
     def run(self, root_obs, add_noise=False):
         """Search from the given positions. Returns visit counts [n, 65] (a CPU tensor)."""
         root_obs = root_obs.detach().to("cpu", torch.float32).contiguous()   # the trees read CPU memory
-        assert root_obs.shape == (self.n, 3, 8, 8)                    # one position per game
-        self.lib.az_set_roots(self.handle, _addr(root_obs), _addr(self.obs), _addr(self.mask))   # new trees
+        assert root_obs.shape == (self.n, 3, self.size, self.size)    # one position per game
+        self._set_roots(self.handle, _addr(root_obs), _addr(self.obs), _addr(self.mask))   # new trees
         priors, _ = self._evaluate()                                  # the network looks at every root
         if add_noise:                                                 # self-play: make the search try other moves too
             legal = self.mask.bool()                                  # where the noise may go
@@ -98,13 +120,13 @@ class BatchedSearch:
             noise = gamma / gamma.sum(dim=1, keepdim=True).clamp_min(1e-12)   # Dirichlet noise, step 2: normalise
             priors = (1 - self.noise_weight) * priors + self.noise_weight * noise   # mix it into the priors
         priors = priors.contiguous()                                  # the library reads it row by row
-        self.lib.az_expand_roots(self.handle, _addr(priors))          # the roots get their priors
+        self._expand_roots(self.handle, _addr(priors))                # the roots get their priors
         for _ in range(self.sims):                                    # the simulations
-            if self.lib.az_select(self.handle, _addr(self.obs), _addr(self.mask), _addr(self.terminal)):   # SELECT
+            if self._select(self.handle, _addr(self.obs), _addr(self.mask), _addr(self.terminal)):   # SELECT
                 raise RuntimeError("a search tree ran out of room")   # cannot happen with sims <= az_max_simulations
             priors, values = self._evaluate()                         # EVALUATE every leaf in one batch
-            self.lib.az_backup(self.handle, _addr(priors.contiguous()), _addr(values.contiguous()))   # EXPAND + BACKUP
-        self.lib.az_visits(self.handle, _addr(self.visits))           # read the root visit counts
+            self._backup(self.handle, _addr(priors.contiguous()), _addr(values.contiguous()))   # EXPAND + BACKUP
+        self._visits(self.handle, _addr(self.visits))                 # read the root visit counts
         return self.visits.clone()                                    # a copy, so the next search cannot change it
 
 
@@ -120,12 +142,12 @@ class AlphaZeroAgent:
     def __call__(self, obs, mask):
         n = obs.shape[0]                                              # how many positions to play
         if self._search is None or self._search.n < n:                # no trees yet, or not enough of them
-            self._search = BatchedSearch(self.net, n, self.sims, self.device)   # make enough trees
+            self._search = BatchedSearch(self.net, n, self.sims, self.device, board_size=obs.shape[-1])   # make enough trees for this board size
         cap = self._search.n                                          # how many positions the trees search at once
         rows = obs.detach().cpu().float()                             # the positions, on the CPU for the trees
         if n < cap:                                                   # fewer positions than trees
             rows = torch.cat([rows, rows[:1].expand(cap - n, -1, -1, -1)])   # fill the spare trees with copies (their answers are ignored)
         visits = self._search.run(rows)[:n]                           # search, and keep only the real positions
         visits = visits * mask.cpu().float()                          # only legal actions count
-        visits[mask.cpu().sum(dim=1) == 0, 64] = 1                    # (safety) a position with no legal action passes
+        visits[mask.cpu().sum(dim=1) == 0, -1] = 1                    # (safety) a position with no legal action passes (pass is the last action)
         return visits.argmax(dim=1).to(obs.device)                    # the most-visited legal action

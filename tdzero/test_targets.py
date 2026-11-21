@@ -14,7 +14,7 @@ import torch   # tensors
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "interface"))   # so "from env import ..." works
 
 from env import OthelloEnv              # the game environment
-from targets import n_step_targets      # the code being tested
+from targets import n_step_targets, lambda_targets   # the code being tested
 
 
 def check(ok, what):
@@ -81,6 +81,25 @@ def main():
         fast = n_step_targets(values, rewards, dones, last, n=n)   # the real function
         slow = slow_targets(values, rewards, dones, last, n)       # the reference
         check(torch.allclose(fast, slow, atol=1e-6), f"n = {n}: identical to the reference on {steps * games} targets")   # must agree everywhere
+
+    print("Check 2b: TD(lambda) = weighted average of the 1-, 2- and 3-step targets")   # heading
+    steps, games = 12, 64                                          # size of the random rollout
+    values = torch.rand(steps, games) * 2 - 1                      # random estimates in -1..+1
+    last = torch.rand(games) * 2 - 1                               # random final estimates
+    dones = torch.rand(steps, games) < 0.15                        # games end on about 15% of the steps
+    rewards = torch.where(dones, torch.randint(-1, 2, (steps, games)).float(), torch.zeros(steps, games))   # results where a game ended
+    g = [slow_targets(values, rewards, dones, last, k) for k in (1, 2, 3)]   # the 1-, 2- and 3-step targets, the slow way
+    for lam in (0.0, 0.5, 0.8, 1.0):                               # several settings
+        expect = (1 - lam) * g[0] + (1 - lam) * lam * g[1] + lam * lam * g[2]   # the TD(lambda) formula written out
+        got = lambda_targets(values, rewards, dones, last, n=3, lam=lam)        # the real function
+        check(torch.allclose(got, expect, atol=1e-6), f"lambda = {lam}: matches (1-l)G1 + (1-l)l G2 + l^2 G3")   # must agree
+    got = lambda_targets(values, rewards, dones, last, n=3, mode="mean")        # the plain average
+    check(torch.allclose(got, (g[0] + g[1] + g[2]) / 3, atol=1e-6), "mode mean: matches (G1 + G2 + G3) / 3")   # must agree
+    check(torch.allclose(lambda_targets(values, rewards, dones, last, n=3, lam=1.0),
+                         n_step_targets(values, rewards, dones, last, n=3), atol=1e-6), "lambda = 1 is the old 3-step target")   # consistent with before
+    one = torch.tensor([[0.1], [0.2], [0.3], [0.4]])               # a tiny hand case: one game, 4 steps, nothing ends
+    t = lambda_targets(one, torch.zeros(4, 1), torch.zeros(4, 1, dtype=torch.bool), torch.tensor([0.5]), n=3, lam=0.5)[0, 0]   # target at step 0
+    check(abs(float(t) - (0.5 * -0.2 + 0.25 * 0.3 + 0.25 * -0.4)) < 1e-6, "hand case: 0.5*(-V1) + 0.25*(+V2) + 0.25*(-V3)")   # signs flip per step
 
     print("Check 3: in the real game, the player to move switches on every step, also on a pass")   # heading
     device = "cuda" if torch.cuda.is_available() else "cpu"       # use the GPU if there is one

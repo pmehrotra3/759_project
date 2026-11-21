@@ -64,16 +64,20 @@ def main():
     for run in args.runs:                                            # every run
         for f in pick_checkpoints(run, args.max_checkpoints):        # its chosen checkpoints
             ckpt = torch.load(f, map_location=args.device)           # read the file
-            net = OthelloNet(ckpt["channels"], ckpt["blocks"]).to(args.device)   # rebuild the network
+            net = OthelloNet(ckpt["channels"], ckpt["blocks"], ckpt.get("board_size", 8)).to(args.device)   # rebuild the network
             net.load_state_dict(ckpt["model"])                       # with the saved weights
             net.eval()                                               # playing mode
             players.append((os.path.basename(f), run, NetAgent(net, greedy=True), ckpt))   # name, run, agent, saved counters
-    print(f"{len(players)} players, {len(players) * (len(players) - 1) // 2} pairings, {args.games} games each")   # the size of the job
+    sizes = {ckpt.get("board_size", 8) for _, _, _, ckpt in players[1:]}   # the board sizes of all checkpoints (old ones are 8 x 8)
+    if len(sizes) != 1:                                              # players must all play the same game
+        raise SystemExit(f"checkpoints come from different board sizes: {sorted(sizes)}")   # stop with a clear message
+    board_size = sizes.pop()                                         # the one board size
+    print(f"{len(players)} players, {len(players) * (len(players) - 1) // 2} pairings, {args.games} games each, {board_size} x {board_size} board")   # the size of the job
 
     results = []                                                     # (a, b, a's points, games) for every pair
     for a in range(len(players)):                                    # every pair of players...
         for b in range(a + 1, len(players)):                         # ...once
-            r = play_match(players[a][2], players[b][2], args.games, args.device, random_plies=args.random_plies)   # play
+            r = play_match(players[a][2], players[b][2], args.games, args.device, random_plies=args.random_plies, board_size=board_size)   # play
             results.append((a, b, r["score"] * r["games"], r["games"]))   # remember a's total points
     ratings = fit_elo(len(players), results, anchor=0)               # ratings with random fixed at 0
 
@@ -87,7 +91,7 @@ def main():
                 if owner != run:                                     # ...that belongs to this run
                     continue                                         # (skip the other runs' checkpoints)
                 st = ckpt["state"]                                   # the counters saved with the checkpoint
-                flops = st.get("flops") or st["steps"] * tdzero_flops_per_move(ckpt["channels"], ckpt["blocks"])   # recorded compute, or the WarpZero formula
+                flops = st.get("flops") or st["steps"] * tdzero_flops_per_move(ckpt["channels"], ckpt["blocks"], ckpt.get("board_size", 8))   # recorded compute, or the WarpZero formula
                 out.writerow([name, st["update"], f"{st['seconds']:.1f}", st["steps"], f"{flops:.4e}", f"{rating:.1f}"])   # the row
                 print(f"{os.path.basename(run.rstrip('/'))}/{name}: {st['seconds']:7.1f} s, {flops:.2e} FLOPs, Elo {rating:+.0f}")   # show it
         print(f"wrote {out_path}")                                   # say where the table is

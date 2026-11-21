@@ -62,7 +62,7 @@ sys.path.insert(0, os.path.join(ROOT, "eval"))                          # so "fr
 from env import OthelloEnv                              # the game environment (CUDA kernels behind it)
 from net import OthelloNet, sample_actions, masked_log_probs, policy_entropy, count_parameters   # the shared network
 from match import NetAgent, RandomAgent, play_match     # for measuring strength against a random player
-from targets import n_step_targets                      # the 3-step TD targets
+from targets import lambda_targets                      # the TD(lambda) targets
 
 
 def parse_args():
@@ -71,13 +71,19 @@ def parse_args():
     p.add_argument("--games", type=int, default=4096, help="games played side by side on each GPU")       # batch of games
     p.add_argument("--rollout", type=int, default=8, help="steps played between two weight updates")     # T
     p.add_argument("--n-step", type=int, default=3, help="how many steps ahead the TD target looks")     # n
+    p.add_argument("--lam", type=float, default=1.0, help="TD(lambda): weight on looking further ahead (1 = only the n-step target)")   # lambda
+    p.add_argument("--target", choices=["lambda", "mean"], default="lambda", help="lambda: TD(lambda) average; mean: plain average of the 1..n-step targets")   # how to combine them
     p.add_argument("--updates", type=int, default=600, help="number of weight updates to run")           # length of the run
     p.add_argument("--lr", type=float, default=1e-3, help="learning rate")                               # step size of the optimiser
     p.add_argument("--entropy", type=float, default=0.01, help="weight of the entropy bonus")            # exploration pressure
     p.add_argument("--value-coef", type=float, default=0.5, help="weight of the critic's loss")          # balance between the two heads
     p.add_argument("--grad-clip", type=float, default=1.0, help="largest allowed gradient size")         # keeps updates stable
+    p.add_argument("--minibatches", type=int, default=1, help="optimizer steps per pass over a rollout (1 = one big step, the original way)")   # more, smaller steps
+    p.add_argument("--epochs", type=int, default=1, help="passes over each rollout")                       # reuse each rollout this many times
+    p.add_argument("--clip", type=float, default=0.2, help="PPO cap on how far a step may move a move's probability")   # keeps many steps safe
     p.add_argument("--channels", type=int, default=64, help="width of the network")                      # network size
     p.add_argument("--blocks", type=int, default=4, help="number of residual blocks")                    # network size
+    p.add_argument("--board-size", type=int, default=8, help="squares along one side of the board (6, 8, 10 or 12)")   # longer games on bigger boards
     p.add_argument("--amp", action="store_true", help="speed-up: 16-bit floats in the network")          # switch 1
     p.add_argument("--graph", action="store_true", help="speed-up: replay the play phase as a CUDA graph")   # switch 2
     p.add_argument("--overlap", action="store_true", help="speed-up: play on its own CUDA stream while learning")   # switch 3
@@ -95,12 +101,13 @@ def parse_args():
 class Rollout:
     """Everything remembered about T steps of N games (plus the position after the last step)."""
 
-    def __init__(self, steps, games, device):
-        self.obs = torch.zeros(steps + 1, games, 3, 8, 8, device=device)                    # the positions; entry T is the one after the last step
-        self.mask = torch.zeros(steps, games, 65, dtype=torch.uint8, device=device)         # which actions were legal
+    def __init__(self, steps, games, device, size=8):
+        self.obs = torch.zeros(steps + 1, games, 3, size, size, device=device)              # the positions; entry T is the one after the last step
+        self.mask = torch.zeros(steps, games, size * size + 1, dtype=torch.uint8, device=device)   # which actions were legal
         self.actions = torch.zeros(steps, games, dtype=torch.int64, device=device)          # which action the actor took
         self.rewards = torch.zeros(steps, games, device=device)                             # the result, where a game ended
         self.dones = torch.zeros(steps, games, dtype=torch.bool, device=device)             # where a game ended
+        self.logp = torch.zeros(steps, games, device=device)                                # log-probability the actor gave the move it played
 
     def copy_from(self, other):
         """Copy another rollout into this one (the memory stays where it is, only the numbers move)."""
@@ -109,6 +116,7 @@ class Rollout:
         self.actions.copy_(other.actions)    # actions taken
         self.rewards.copy_(other.rewards)    # results
         self.dones.copy_(other.dones)        # game ends
+        self.logp.copy_(other.logp)          # how likely the actor thought each move was
 
 
 class Worker:
@@ -120,13 +128,13 @@ class Worker:
         self.args = args                                                  # the options
         self.learner = learner                                            # the network being trained (a replica on GPUs after the first)
         with self.on_device():                                            # make this worker's GPU the current one
-            self.actor = OthelloNet(args.channels, args.blocks).to(device)   # the network that plays
+            self.actor = OthelloNet(args.channels, args.blocks, args.board_size).to(device)   # the network that plays
             self.actor.load_state_dict(learner.state_dict())              # start with the learner's weights
             self.actor.requires_grad_(False)                              # the actor never needs gradients
-            self.env = OthelloEnv(args.games, device)                     # the games
+            self.env = OthelloEnv(args.games, device, board_size=args.board_size)   # the games
             self.env.reset()                                              # every game at the start position
-            self.played = Rollout(args.rollout, args.games, device)       # the rollout the actor is writing
-            self.data = Rollout(args.rollout, args.games, device)         # the rollout the learner is reading
+            self.played = Rollout(args.rollout, args.games, device, args.board_size)   # the rollout the actor is writing
+            self.data = Rollout(args.rollout, args.games, device, args.board_size)     # the rollout the learner is reading
             self.stream = torch.cuda.Stream(device) if (args.overlap and self.cuda) else None   # the actor's own stream, if overlapping
             self.graph = None                                             # the recorded play phase, if --graph
             if args.graph and self.cuda and device.index == 0:            # record the play phase once (first GPU only, see the note below)
@@ -154,8 +162,9 @@ class Worker:
             buf.mask[t].copy_(env.mask)                                   # remember which actions were legal
             with self.autocast():                                         # optionally in 16-bit floats
                 logits, _ = self.actor(buf.obs[t])                        # ONE forward pass for all the games
-            actions, _ = sample_actions(logits.float(), buf.mask[t])      # the actor picks a legal action for every game
+            actions, log_probs = sample_actions(logits.float(), buf.mask[t])   # the actor picks a legal action for every game
             buf.actions[t].copy_(actions)                                 # remember the actions
+            buf.logp[t].copy_(log_probs.gather(1, actions.unsqueeze(1)).squeeze(1))   # and how likely the actor thought each one was
             env.step(actions)                                             # the CUDA kernel moves every game forward
             buf.rewards[t].copy_(env.reward)                              # remember the results of games that just ended
             buf.dones[t].copy_(env.done)                                  # remember which games ended
@@ -184,12 +193,13 @@ class Worker:
         T, N = args.rollout, args.games                                   # steps and games
         with self.on_device():                                            # this worker's GPU
             with self.autocast():                                         # optionally in 16-bit floats
-                logits, value = self.learner(buf.obs.view((T + 1) * N, 3, 8, 8))   # one forward pass over every position of the rollout
+                logits, value = self.learner(buf.obs.view((T + 1) * N, 3, args.board_size, args.board_size))   # one forward pass over every position of the rollout
             logits = logits.float()[:T * N]                               # action scores for the T steps (not needed for the last position)
             value = value.float().view(T + 1, N)                          # the critic's estimates, seen by the player to move
             values, last_value = value[:T], value[T].detach()             # the T steps, and the position after the last step
-            targets = n_step_targets(values.detach(), buf.rewards, buf.dones, last_value, n=args.n_step)   # 3-step TD targets (fixed numbers)
-            mask = buf.mask.view(T * N, 65)                               # legal actions, one row per position
+            targets = lambda_targets(values.detach(), buf.rewards, buf.dones, last_value,   # TD(lambda): average of the 1..n-step targets
+                                     n=args.n_step, lam=args.lam, mode=args.target)   # (fixed numbers, no gradients)
+            mask = buf.mask.view(T * N, -1)                               # legal actions, one row per position
             log_probs = masked_log_probs(logits, mask)                    # the learner's policy on those positions
             taken = log_probs.gather(1, buf.actions.view(T * N, 1)).view(T, N)   # log-probability of the action that was played
             advantage = targets - values.detach()                         # how much better things went than the critic expected
@@ -199,6 +209,55 @@ class Worker:
             loss = policy_loss + args.value_coef * value_loss - args.entropy * entropy   # the bonus rewards staying undecided
             scaler.scale(loss).backward()                                 # gradients (the scaler keeps 16-bit gradients from vanishing)
         return policy_loss.detach(), value_loss.detach(), entropy.detach(), buf.dones.sum()   # numbers for the log, still on the GPU
+
+    def learn_minibatches(self, optimizer, scaler):
+        """LEARN with many small steps: --epochs passes over the rollout, each split into --minibatches steps.
+
+        Steps after the first learn from moves played by slightly older weights, so the policy part
+        uses the PPO correction: ratio = (probability of the move now) / (probability when it was played),
+        and the push is capped once the ratio leaves 1 +/- --clip.
+        Returns (policy loss, value loss, entropy, finished games, optimizer steps taken).
+        """
+        args, buf = self.args, self.data                                  # short names
+        T, N = args.rollout, args.games                                   # steps and games
+        with self.on_device():                                            # this worker's GPU
+            with torch.no_grad():                                         # the targets are fixed before learning starts
+                with self.autocast():                                     # optionally in 16-bit floats
+                    _, value = self.learner(buf.obs.view((T + 1) * N, 3, args.board_size, args.board_size))   # the critic on every position of the rollout
+                value = value.float().view(T + 1, N)                      # one estimate per step and game
+                targets = lambda_targets(value[:T], buf.rewards, buf.dones, value[T],   # TD(lambda) targets
+                                         n=args.n_step, lam=args.lam, mode=args.target)   # (same as in learn())
+                advantage = (targets - value[:T]).reshape(T * N)          # how much better things went than the critic expected
+            obs = buf.obs[:T].reshape(T * N, 3, args.board_size, args.board_size)   # every position played, one row each
+            mask = buf.mask.reshape(T * N, -1)                            # their legal actions
+            acts = buf.actions.reshape(T * N, 1)                          # the moves that were played
+            old_logp = buf.logp.reshape(T * N)                            # how likely the actor thought those moves were
+            targets = targets.reshape(T * N)                              # the critic's targets, one per position
+            size = (T * N) // args.minibatches                            # positions per optimizer step
+            steps = 0                                                     # optimizer steps taken
+            for _ in range(args.epochs):                                  # passes over the rollout
+                order = torch.randperm(T * N, device=self.device)         # a new random order each pass
+                for k in range(args.minibatches):                         # one optimizer step per minibatch
+                    idx = order[k * size:(k + 1) * size]                  # the positions in this minibatch
+                    with self.autocast():                                 # optionally in 16-bit floats
+                        logits, v = self.learner(obs[idx])                # forward pass on the minibatch
+                    log_probs = masked_log_probs(logits.float(), mask[idx])   # the learner's policy, illegal moves removed
+                    new_logp = log_probs.gather(1, acts[idx]).squeeze(1)  # log-probability of the played move now
+                    ratio = torch.exp(new_logp - old_logp[idx])           # now vs when it was played
+                    adv = advantage[idx]                                  # this minibatch's advantages
+                    clipped = torch.clamp(ratio, 1 - args.clip, 1 + args.clip)   # the ratio, kept near 1
+                    policy_loss = -torch.min(ratio * adv, clipped * adv).mean()  # PPO: never push further than the capped ratio allows
+                    value_loss = F.mse_loss(v.float(), targets[idx])      # pull the critic towards the targets
+                    entropy = policy_entropy(log_probs, mask[idx]).mean() # how undecided the policy is
+                    loss = policy_loss + args.value_coef * value_loss - args.entropy * entropy   # the same three parts as before
+                    optimizer.zero_grad(set_to_none=True)                 # forget the last step's gradients
+                    scaler.scale(loss).backward()                         # new gradients
+                    scaler.unscale_(optimizer)                            # undo the 16-bit scaling before measuring them
+                    torch.nn.utils.clip_grad_norm_(self.learner.parameters(), args.grad_clip)   # limit their size
+                    scaler.step(optimizer)                                # change the weights
+                    scaler.update()                                       # let the scaler adjust itself
+                    steps += 1                                            # one more optimizer step
+        return policy_loss.detach(), value_loss.detach(), entropy.detach(), buf.dones.sum(), steps   # numbers for the log
 
     def wait(self):
         """Block until this worker's GPU has finished everything that was queued."""
@@ -213,6 +272,7 @@ def save_checkpoint(path, net, optimizer, state, args):
                 "state": state,                       # counters: updates done, games played, time used
                 "channels": net.channels,             # network width, so it can be rebuilt
                 "blocks": net.blocks,                 # network depth, so it can be rebuilt
+                "board_size": net.board_size,         # board size, so it can be rebuilt
                 "args": vars(args)}, path)            # the options the run was started with
 
 
@@ -226,7 +286,7 @@ def main():
     devices = [torch.device("cuda", i) for i in range(gpus)] if use_cuda else [torch.device("cpu")]   # one device per worker
     os.makedirs(args.out, exist_ok=True)                             # make sure the output folder exists
 
-    net = OthelloNet(args.channels, args.blocks).to(devices[0])      # THE network being trained (lives on the first device)
+    net = OthelloNet(args.channels, args.blocks, args.board_size).to(devices[0])   # THE network being trained (lives on the first device)
     optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)       # the rule that changes the weights
     scaler = torch.amp.GradScaler("cuda", enabled=args.amp and use_cuda)   # needed for 16-bit training; does nothing otherwise
     state = {"update": 0, "games": 0, "steps": 0, "seconds": 0.0}    # counters that survive a restart
@@ -239,12 +299,17 @@ def main():
 
     workers = []                                                     # one worker per device
     for i, dev in enumerate(devices):                                # build them
-        replica = net if i == 0 else OthelloNet(args.channels, args.blocks).to(dev)   # the first worker trains THE network directly
+        replica = net if i == 0 else OthelloNet(args.channels, args.blocks, args.board_size).to(dev)   # the first worker trains THE network directly
         if i > 0:                                                    # the others train a copy of it
             replica.load_state_dict(net.state_dict())                # same weights to start with
         workers.append(Worker(dev, replica, args))                   # games, actor, buffers, stream, graph
     N, T = args.games, args.rollout                                  # short names
     moves_per_update = gpus * N * T                                  # moves played (and learned from) per update
+    many_steps = args.minibatches > 1 or args.epochs > 1             # learn with many small steps instead of one big one
+    if many_steps and gpus > 1:                                      # that path is written for one GPU
+        raise SystemExit("--minibatches/--epochs above 1 need --gpus 1")   # stop with a clear message
+    if many_steps and (N * T) % args.minibatches:                    # every minibatch must be the same size
+        raise SystemExit(f"--minibatches must divide games x rollout = {N * T}")   # stop with a clear message
     switches = [name for name, on in (("amp", args.amp), ("graph", args.graph), ("overlap", args.overlap)) if on and use_cuda]   # which speed-ups are on
     print(f"{gpus} x {args.device} | {N} games x {T} steps per GPU per update | network {count_parameters(net):,} weights | "
           f"speed-ups: {', '.join(switches) if switches else 'none'}")   # the setup
@@ -273,9 +338,15 @@ def main():
             w.swap()                                                 # rollout -> learner, newest weights -> actor
         for w in workers:                                            # 2. PLAY on every device
             w.start_play()                                           # queued; the GPUs work on it while Python carries on
-        for w in workers:                                            # forget the gradients of the last update
-            w.learner.zero_grad(set_to_none=True)                    # on every replica
-        stats = [w.learn(scaler) for w in workers]                   # 3. LEARN on every device (also queued, device by device)
+        if many_steps:                                               # 3. LEARN with many small steps (one GPU)
+            s = workers[0].learn_minibatches(optimizer, scaler)      # all the optimizer steps happen in here
+            stats = [s[:4]]                                          # losses, entropy and finished games, like learn()
+            state["optimizer_steps"] = state.get("optimizer_steps", 0) + s[4]   # count the steps
+        else:                                                        # 3. LEARN with one step per update (the original way)
+            for w in workers:                                        # forget the gradients of the last update
+                w.learner.zero_grad(set_to_none=True)                # on every replica
+            stats = [w.learn(scaler) for w in workers]               # LEARN on every device (also queued, device by device)
+            state["optimizer_steps"] = state.get("optimizer_steps", 0) + 1   # one step per update
 
         if gpus > 1:                                                 # bring the other GPUs' gradients to the first one
             total = parameters_to_vector([p.grad for p in net.parameters()])   # the first GPU's gradients as ONE long vector
@@ -283,10 +354,11 @@ def main():
                 flat = parameters_to_vector([p.grad for p in w.learner.parameters()])   # its gradients as one long vector
                 total = total + flat.cpu().to(devices[0])            # ONE copy, routed through the CPU (see the note at the top), then add
             vector_to_parameters(total / gpus, [p.grad for p in net.parameters()])   # write the average back into the gradients
-        scaler.unscale_(optimizer)                                   # undo the 16-bit scaling before measuring the gradient size
-        torch.nn.utils.clip_grad_norm_(net.parameters(), args.grad_clip)   # limit the gradient size
-        scaler.step(optimizer)                                       # change the weights
-        scaler.update()                                              # let the scaler adjust itself
+        if not many_steps:                                           # (the many-steps path has already changed the weights)
+            scaler.unscale_(optimizer)                               # undo the 16-bit scaling before measuring the gradient size
+            torch.nn.utils.clip_grad_norm_(net.parameters(), args.grad_clip)   # limit the gradient size
+            scaler.step(optimizer)                                   # change the weights
+            scaler.update()                                          # let the scaler adjust itself
         if gpus > 1:                                                 # give every other GPU the new weights
             weights = parameters_to_vector(net.parameters()).detach().cpu()   # all the weights as ONE long vector, brought to the CPU
             for w in workers[1:]:                                    # every other GPU
@@ -311,7 +383,7 @@ def main():
         score = ""                                                   # empty unless we check the strength on this update
         is_last = u == args.updates                                  # the final update always gets a strength check
         if args.eval_every and (u % args.eval_every == 0 or is_last):   # time for a strength check
-            r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, devices[0])   # the network against a random player
+            r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, devices[0], board_size=args.board_size)   # the network against a random player
             score = r["score"]                                       # wins + half the draws, as a fraction
             print(f"  update {u}: vs random  {r['wins']} wins, {r['draws']} draws, {r['losses']} losses  (score {score:.3f})")   # show it
             save_checkpoint(os.path.join(args.out, f"checkpoint_{u:06d}.pt"), net, optimizer, state, args)   # keep this version
@@ -321,7 +393,8 @@ def main():
         log_file.flush()                                             # make sure the line is on disk
         if u % 10 == 0 or is_last:                                   # print a progress line every 10 updates
             print(f"update {u:5d} | {moves_per_update / dt:9.0f} moves/s | {finished / dt:7.0f} games/s | "   # speed
-                  f"policy {policy_loss:+.4f} | value {value_loss:.4f} | entropy {entropy:.3f}")              # learning
+                  f"policy {policy_loss:+.4f} | value {value_loss:.4f} | entropy {entropy:.3f} | "             # learning
+                  f"optimizer steps {state['optimizer_steps']}")             # how many weight changes so far
 
         used_min = (time.perf_counter() - run_start) / 60            # minutes this job has been running
         if args.time_limit and used_min > args.time_limit and not is_last:   # the job is about to run out of time
