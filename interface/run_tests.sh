@@ -8,8 +8,8 @@
 #SBATCH --partition=instruction
 # Ask for one GPU
 #SBATCH --gres=gpu:1
-# Two CPU cores: the work happens on the GPU, PyTorch likes a spare core
-#SBATCH --cpus-per-task=2
+# Eight CPU cores: the search trees in test 7 are shared between them with OpenMP
+#SBATCH --cpus-per-task=8
 # Stop the job if it runs longer than 10 minutes
 #SBATCH --time=00:10:00
 # Write everything the job prints into results/, named with the job number
@@ -35,5 +35,10 @@ make clean && make test_rules test_env run_games libothello_env.so
 "$HOME/envs/warpzero/bin/python" test_net.py
 # Test 5: the bridge: CUDA kernels writing straight into PyTorch tensors
 "$HOME/envs/warpzero/bin/python" test_bridge.py
+# Test 6: the S x S engine (bigger boards): same games as the bitboard engine on 8 x 8, GPU == CPU on every size
+"$HOME/envs/warpzero/bin/python" test_env_n.py
+# Test 7: the S x S search: same visit counts as Jeffrey's search on 8 x 8, sane on 10 x 10 and 12 x 12
+make -C ../alphazero libaz.so
+"$HOME/envs/warpzero/bin/python" ../alphazero/test_az_n.py
 # Reached only if every test passed
 echo "ALL TEST PROGRAMS PASSED"

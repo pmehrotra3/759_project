@@ -12,28 +12,28 @@
 # ---------------------------------------------------------------------------
 
 
-def forward_flops(channels=64, blocks=4):
+def forward_flops(channels=64, blocks=4, board_size=8):
     """FLOPs for ONE forward pass of OthelloNet on ONE position (see interface/net.py)."""
-    squares = 64                                                 # every convolution keeps the 8 x 8 board size
+    squares = board_size * board_size                            # every convolution keeps the board size
     def conv(c_in, c_out, k):                                    # FLOPs of one k x k convolution
         return 2 * c_in * c_out * k * k * squares                # multiply-adds per output number, times the outputs
     def linear(n_in, n_out):                                     # FLOPs of one fully connected layer
         return 2 * n_in * n_out                                  # one multiply-add per weight
     total = conv(3, channels, 3)                                 # the first convolution (3 input planes)
     total += blocks * 2 * conv(channels, channels, 3)            # two 3x3 convolutions in every residual block
-    total += conv(channels, 2, 1) + linear(2 * 64, 65)           # the policy head
-    total += conv(channels, 1, 1) + linear(64, 64) + linear(64, 1)   # the value head
+    total += conv(channels, 2, 1) + linear(2 * squares, squares + 1)   # the policy head
+    total += conv(channels, 1, 1) + linear(squares, 64) + linear(64, 1)   # the value head
     return total                                                 # FLOPs per position
 
 
-def tdzero_flops_per_move(channels=64, blocks=4):
+def tdzero_flops_per_move(channels=64, blocks=4, board_size=8):
     """FLOPs WarpZero's training spends per move of self-play (see tdzero/train.py).
 
     Every position is seen twice: once by the actor (forward only) and once by
     the learner (forward + backward). The extra "position after the rollout"
     adds 1/rollout more, which is left out as it depends on a setting.
     """
-    f = forward_flops(channels, blocks)                          # one forward pass
+    f = forward_flops(channels, blocks, board_size)              # one forward pass
     return f + f + 2 * f                                         # actor forward + learner forward + learner backward
 
 

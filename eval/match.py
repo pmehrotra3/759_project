@@ -6,9 +6,9 @@
 # THE AGENT INTERFACE (this is all an agent has to be)
 #   An agent is anything that can be called like this:
 #       actions = agent(obs, mask)
-#   obs  : [M, 3, 8, 8]  positions, seen by the player to move (see interface/env.cuh)
-#   mask : [M, 65]       1 where an action is legal
-#   returns [M] action numbers (0..63 = square, 64 = pass), all legal
+#   obs  : [M, 3, S, S]  positions, seen by the player to move (S = board size, 8 by default)
+#   mask : [M, S*S+1]    1 where an action is legal
+#   returns [M] action numbers (0 .. S*S-1 = square, S*S = pass), all legal
 #   The agent is only ever shown the positions in which it is its turn.
 # Any agent that follows this (TD, AlphaZero with search, random, ...) can be
 # matched against any other.
@@ -51,7 +51,7 @@ class NetAgent:
 
 
 @torch.no_grad()                                                   # playing only, no learning
-def play_match(agent_a, agent_b, num_games, device, max_steps=400, random_plies=0):
+def play_match(agent_a, agent_b, num_games, device, max_steps=600, random_plies=0, board_size=8):
     """Play num_games games between two agents and count the results for agent A.
 
     A plays black in the even-numbered games and white in the odd-numbered ones,
@@ -63,16 +63,16 @@ def play_match(agent_a, agent_b, num_games, device, max_steps=400, random_plies=
     Returns a dict with wins, draws, losses (from A's point of view) and score
     (wins + half the draws, divided by the number of games).
     """
-    env = OthelloEnv(num_games, device)                            # one slot per game
+    env = OthelloEnv(num_games, device, board_size=board_size)     # one slot per game, on the chosen board size
     env.reset()                                                    # every game at the start position
     a_colour = (torch.arange(num_games, device=env.device) % 2).to(torch.int32)   # A's colour per game: 0 = black, 1 = white
     result = torch.zeros(num_games, device=env.device)             # A's result in each game, filled in when it ends
     finished = torch.zeros(num_games, dtype=torch.bool, device=env.device)   # which games have ended
     opening = RandomAgent()                                        # plays the random opening moves
-    for step in range(max_steps):                                  # a game lasts at most ~120 steps; this is a safety limit
+    for step in range(max_steps):                                  # a 12 x 12 game lasts at most ~300 steps; this is a safety limit
         mover = env.side.clone()                                   # who is to move in each game, before the step
         a_turn = mover == a_colour                                 # games where it is A's turn
-        actions = torch.zeros(num_games, dtype=torch.int64, device=env.device)   # the action for every game
+        actions = torch.zeros(num_games, dtype=torch.int64, device=env.device)   # the action for every game (filled in below)
         if step < random_plies:                                    # still in the random opening
             actions = opening(env.obs, env.mask)                   # every game gets a random legal move
         else:                                                      # the agents play

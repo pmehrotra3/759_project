@@ -17,7 +17,8 @@
 //
 // Every function returns 0 when it worked, or an error number when it did not.
 // ---------------------------------------------------------------------------
-#include "env.cuh" // the environment itself: env_reset_*, env_step_*
+#include "env.cuh"        // the environment itself: env_reset_*, env_step_*
+#include "othello_n.cuh"  // the same for S x S boards: envn_reset_*, envn_step_*
 
 #define ENV_ERR_NO_CUDA -1 // returned when the GPU path is asked for but this build has none
 
@@ -101,6 +102,85 @@ int env_step(int n, void *black, void *white, void *side, void *obs, void *mask,
     (void)device; (void)stream;                       // these are unused in this build
     return ENV_ERR_NO_CUDA;                           // the caller asked for something this build cannot do
 #endif                                                // end of the choice
+}
+
+// ---------------------------------------------------------------------------
+// The same two calls for S x S boards (othello_n.cuh), S = 6, 8, 10 or 12.
+// The board is one byte per square ('cells') instead of two 64-bit numbers.
+// Returns ENV_ERR_BAD_SIZE for any other S.
+// ---------------------------------------------------------------------------
+#define ENV_ERR_BAD_SIZE -2 // returned when the board size is not one this library was built for
+
+// Run fn<S>() for the S given at run time (each S is compiled separately, so the loops know their length).
+#define DISPATCH_SIZE(size, CALL) \
+    switch (size) {                                                    \
+        case 6:  { constexpr int S = 6;  CALL; } break;               \
+        case 8:  { constexpr int S = 8;  CALL; } break;               \
+        case 10: { constexpr int S = 10; CALL; } break;               \
+        case 12: { constexpr int S = 12; CALL; } break;               \
+        default: return ENV_ERR_BAD_SIZE;                              \
+    }
+
+// Pack the addresses Python passes in.
+static EnvNArrays pack_n(int n, void *cells, void *side, void *obs, void *mask, void *reward, void *status) {
+    EnvNArrays e;                      // the struct othello_n.cuh works with
+    e.n = n;                           // number of games
+    e.cells = (uint8_t *)cells;        // the boards
+    e.side = (int32_t *)side;          // who is to move
+    e.obs = (float *)obs;              // network input
+    e.mask = (uint8_t *)mask;          // legal actions
+    e.reward = (float *)reward;        // results
+    e.status = (uint8_t *)status;      // step flags
+    return e;                          // ready to use
+}
+
+// Restart every S x S game.
+int envn_reset(int size, int n, void *cells, void *side, void *obs, void *mask, void *reward, void *status,
+               int on_gpu, int device, void *stream) {
+    EnvNArrays e = pack_n(n, cells, side, obs, mask, reward, status);   // wrap the addresses
+    if (!on_gpu) {                                                    // CPU memory
+        DISPATCH_SIZE(size, envn_reset_cpu<S>(e));                    // the plain loop for this board size
+        return 0;                                                     // done
+    }
+#ifdef __CUDACC__                                                     // the GPU path only exists when built with nvcc
+    int before = 0;                                                   // the caller's current GPU
+    cudaError_t err = cudaGetDevice(&before);                         // remember it
+    if (err != cudaSuccess) return (int)err;                          // report a problem
+    err = cudaSetDevice(device);                                      // launch on the GPU that owns the memory
+    if (err != cudaSuccess) return (int)err;                          // report a bad device number
+    DISPATCH_SIZE(size, envn_reset_gpu<S>(e, (cudaStream_t)stream));  // queue the kernel on PyTorch's stream
+    err = cudaGetLastError();                                         // 0 if the launch was accepted
+    cudaSetDevice(before);                                            // put the caller's GPU back
+    return (int)err;                                                  // report how the launch went
+#else                                                                 // built without CUDA
+    (void)device; (void)stream;                                       // unused in this build
+    return ENV_ERR_NO_CUDA;                                           // cannot do GPU work
+#endif                                                                // end of the choice
+}
+
+// Move every S x S game forward by one action.
+int envn_step(int size, int n, void *cells, void *side, void *obs, void *mask, void *reward, void *status,
+              const void *actions, int on_gpu, int device, void *stream) {
+    EnvNArrays e = pack_n(n, cells, side, obs, mask, reward, status);   // wrap the addresses
+    const int32_t *a = (const int32_t *)actions;                      // one action per game
+    if (!on_gpu) {                                                    // CPU memory
+        DISPATCH_SIZE(size, envn_step_cpu<S>(e, a));                  // the plain loop for this board size
+        return 0;                                                     // done
+    }
+#ifdef __CUDACC__                                                     // the GPU path only exists when built with nvcc
+    int before = 0;                                                   // the caller's current GPU
+    cudaError_t err = cudaGetDevice(&before);                         // remember it
+    if (err != cudaSuccess) return (int)err;                          // report a problem
+    err = cudaSetDevice(device);                                      // launch on the GPU that owns the memory
+    if (err != cudaSuccess) return (int)err;                          // report a bad device number
+    DISPATCH_SIZE(size, envn_step_gpu<S>(e, a, (cudaStream_t)stream));   // queue the kernel on PyTorch's stream
+    err = cudaGetLastError();                                         // 0 if the launch was accepted
+    cudaSetDevice(before);                                            // put the caller's GPU back
+    return (int)err;                                                  // report how the launch went
+#else                                                                 // built without CUDA
+    (void)device; (void)stream; (void)a;                              // unused in this build
+    return ENV_ERR_NO_CUDA;                                           // cannot do GPU work
+#endif                                                                // end of the choice
 }
 
 } // end of extern "C"

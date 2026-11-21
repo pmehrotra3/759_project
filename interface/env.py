@@ -55,14 +55,27 @@ def _load_library(want_gpu):
     lib.env_reset.argtypes = [_INT] + [_PTR] * 7 + [_INT, _INT, _PTR]         # n, 7 array addresses, on_gpu, device, stream
     lib.env_step.restype = _INT                                               # env_step(...) returns an error code
     lib.env_step.argtypes = [_INT] + [_PTR] * 8 + [_INT, _INT, _PTR]          # n, 7 arrays + actions, on_gpu, device, stream
+    lib.envn_reset.restype = _INT                                             # the S x S version (othello_n.cuh) returns an error code
+    lib.envn_reset.argtypes = [_INT, _INT] + [_PTR] * 6 + [_INT, _INT, _PTR]  # size, n, 6 array addresses, on_gpu, device, stream
+    lib.envn_step.restype = _INT                                              # returns an error code
+    lib.envn_step.argtypes = [_INT, _INT] + [_PTR] * 7 + [_INT, _INT, _PTR]   # size, n, 6 arrays + actions, on_gpu, device, stream
     return lib                                                                # ready to call
 
 
 class OthelloEnv:
-    """Many Othello games played side by side, one action per game per step."""
+    """Many Othello games played side by side, one action per game per step.
 
-    def __init__(self, num_games, device):
+    board_size 8 uses the bitboard engine (env.cuh); any other even size (6, 10, 12) uses the
+    one-byte-per-square engine (othello_n.cuh). generic=True forces that engine on 8 x 8 too,
+    which is how the two engines are checked against each other.
+    """
+
+    def __init__(self, num_games, device, board_size=8, generic=False):
         self.n = int(num_games)                                    # how many games
+        self.size = int(board_size)                                # squares along one side of the board
+        self.generic = generic or self.size != 8                   # which engine: one byte per square, or bitboards
+        self.num_actions = self.size * self.size + 1               # every square, plus pass
+        self.pass_action = self.size * self.size                   # the number that means "pass"
         self.device = torch.device(device)                         # where the games live (cpu or cuda)
         self.on_gpu = self.device.type == "cuda"                   # True when the games are on a GPU
         self.lib = _load_library(self.on_gpu)                      # the compiled environment
@@ -75,18 +88,25 @@ class OthelloEnv:
             self.device_index = 0                                  # the library ignores this for CPU memory
         n, dev = self.n, self.device                               # short names for the lines below
         # ---- the game arrays, owned by PyTorch (see EnvArrays in env.cuh for the meaning of each) ----
-        self.black = torch.zeros(n, dtype=torch.int64, device=dev)          # black's discs, one 64-bit number per game
-        self.white = torch.zeros(n, dtype=torch.int64, device=dev)          # white's discs
+        S, A = self.size, self.num_actions                         # board side and number of actions
+        if self.generic:                                           # one byte per square
+            self.cells = torch.zeros(n, S * S, dtype=torch.uint8, device=dev)   # 0 empty, 1 black, 2 white
+            self.black = self.white = None                         # (only the bitboard engine has these)
+        else:                                                      # bitboards
+            self.black = torch.zeros(n, dtype=torch.int64, device=dev)      # black's discs, one 64-bit number per game
+            self.white = torch.zeros(n, dtype=torch.int64, device=dev)      # white's discs
         self.side = torch.zeros(n, dtype=torch.int32, device=dev)           # who is to move: 0 = black, 1 = white
-        self.obs = torch.zeros(n, 3, 8, 8, dtype=torch.float32, device=dev) # network input planes
-        self.mask = torch.zeros(n, 65, dtype=torch.uint8, device=dev)       # 1 where an action is legal
+        self.obs = torch.zeros(n, 3, S, S, dtype=torch.float32, device=dev) # network input planes
+        self.mask = torch.zeros(n, A, dtype=torch.uint8, device=dev)        # 1 where an action is legal
         self.reward = torch.zeros(n, dtype=torch.float32, device=dev)       # result of a game that just finished
         self.status = torch.zeros(n, dtype=torch.uint8, device=dev)         # STATUS_ flags from the last step
-        assert self.obs[0].numel() == self.lib.env_obs_size()      # the library must agree on the obs row size
-        assert self.mask[0].numel() == self.lib.env_mask_size()    # and on the mask row size
+        if not self.generic:                                       # the bitboard library has fixed sizes...
+            assert self.obs[0].numel() == self.lib.env_obs_size()  # ...it must agree on the obs row size
+            assert self.mask[0].numel() == self.lib.env_mask_size()   # and on the mask row size
         # ---- the addresses of those arrays, looked up once (the tensors never move) ----
+        first = (self.cells,) if self.generic else (self.black, self.white)   # the board arrays of the chosen engine
         self._arrays = [_PTR(t.data_ptr()) for t in                # wrap each address so ctypes passes all 64 bits
-                        (self.black, self.white, self.side, self.obs, self.mask, self.reward, self.status)]   # same order as the C function
+                        first + (self.side, self.obs, self.mask, self.reward, self.status)]   # same order as the C function
 
     def _stream(self):
         """The CUDA stream PyTorch is currently using, so our kernel runs in order with PyTorch's work."""
@@ -96,12 +116,15 @@ class OthelloEnv:
 
     def reset(self):
         """Put every game at the start position and refresh obs and mask."""
-        err = self.lib.env_reset(self.n, *self._arrays, int(self.on_gpu), self.device_index, self._stream())   # call the library
+        if self.generic:                                           # one byte per square
+            err = self.lib.envn_reset(self.size, self.n, *self._arrays, int(self.on_gpu), self.device_index, self._stream())   # call the library
+        else:                                                      # bitboards
+            err = self.lib.env_reset(self.n, *self._arrays, int(self.on_gpu), self.device_index, self._stream())   # call the library
         if err != 0:                                               # the library reported a problem
             raise RuntimeError(f"env_reset failed with error {err}")   # stop with the error number
 
     def step(self, actions):
-        """Move every game forward by one action (0..63 = square, 64 = pass).
+        """Move every game forward by one action (0 .. S*S-1 = square, S*S = pass).
 
         actions: tensor of shape [n] on the same device as the games.
         Afterwards obs, mask, reward and status describe the new positions.
@@ -110,8 +133,12 @@ class OthelloEnv:
             actions = actions.to(torch.int32)                      # convert (PyTorch's sampler returns 64-bit ints)
         actions = actions.contiguous()                             # make sure the numbers sit next to each other in memory
         assert actions.shape == (self.n,) and actions.device == self.device   # one action per game, in the right place
-        err = self.lib.env_step(self.n, *self._arrays, _PTR(actions.data_ptr()),   # the 7 arrays plus the actions
-                                int(self.on_gpu), self.device_index, self._stream())   # where the memory is and which stream
+        if self.generic:                                           # one byte per square
+            err = self.lib.envn_step(self.size, self.n, *self._arrays, _PTR(actions.data_ptr()),   # the arrays plus the actions
+                                     int(self.on_gpu), self.device_index, self._stream())   # where the memory is and which stream
+        else:                                                      # bitboards
+            err = self.lib.env_step(self.n, *self._arrays, _PTR(actions.data_ptr()),   # the 7 arrays plus the actions
+                                    int(self.on_gpu), self.device_index, self._stream())   # where the memory is and which stream
         if err != 0:                                               # the library reported a problem
             raise RuntimeError(f"env_step failed with error {err}")    # stop with the error number
         # 'actions' stays alive until this function returns. On the GPU the kernel may still be
