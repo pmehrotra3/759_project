@@ -49,6 +49,7 @@ rsync -az --delete \
     --exclude 'interface/test_env' \
     --exclude 'interface/test_env_cpu' \
     --exclude 'interface/bench_throughput' \
+    --exclude 'alphazero/test_mcts' \
     --exclude '*.dylib' \
     ./ "$HOST:$DEST/"
 # Say what happened
