@@ -67,8 +67,18 @@ class Edax:
 
     def command(self, text):
         """Send one GTP command and return Edax's answer (without the leading '=')."""
+        self.send(text)                                                 # send it
+        return self.receive(text)                                       # and wait for the answer
+
+    def send(self, text):
+        """Send one GTP command without waiting (so several Edax programs can think at the same time)."""
+        self.last = text                                                # remember it, for error messages
         self.proc.stdin.write(text + "\n")                              # send the command
         self.proc.stdin.flush()                                         # make sure it leaves our side now
+
+    def receive(self, text=None):
+        """Wait for the answer to the last command sent; return it without the leading '='."""
+        text = text or self.last                                        # the command this answer belongs to
         lines = []                                                      # the lines of the answer
         while True:                                                     # an answer ends with an empty line
             line = self.proc.stdout.readline()                          # read the next line
@@ -154,7 +164,7 @@ def main():
     torch.manual_seed(args.seed)                                         # same openings every run
 
     ckpt = torch.load(args.checkpoint, map_location=args.device)         # read the checkpoint
-    net = OthelloNet(ckpt["channels"], ckpt["blocks"]).to(args.device)   # rebuild the network
+    net = OthelloNet(ckpt["channels"], ckpt["blocks"], ckpt.get("board_size", 8)).to(args.device)   # rebuild the network
     net.load_state_dict(ckpt["model"])                                   # with the saved weights
     net.eval()                                                           # playing mode
     agent = NetAgent(net, greedy=True)                                   # always plays its most likely move
