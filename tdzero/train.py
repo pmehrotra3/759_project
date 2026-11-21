@@ -103,6 +103,7 @@ def parse_args():
     p.add_argument("--graph", action="store_true", help="speed-up: replay the play phase as a CUDA graph")   # switch 2
     p.add_argument("--overlap", action="store_true", help="speed-up: play on its own CUDA stream while learning")   # switch 3
     p.add_argument("--gpus", type=int, default=1, help="speed-up: number of GPUs to use")                # switch 4
+    p.add_argument("--compile", action="store_true", help="speed-up: compile the learning network with torch.compile (fused GPU kernels)")   # faster small steps
     p.add_argument("--sync", choices=["step", "update"], default="step",                                 # how several GPUs agree
                    help="step: average gradients at every small step; update: each GPU steps on its own, weights averaged once per update")   # (local SGD)
     p.add_argument("--eval-every", type=int, default=100, help="updates between strength checks (0 = never)")   # how often to play random
@@ -161,6 +162,7 @@ class Worker:
         self.cuda = device.type == "cuda"                                 # True on a GPU
         self.args = args                                                  # the options
         self.learner = learner                                            # the network being trained (a replica on GPUs after the first)
+        self.learn_net = torch.compile(learner) if (args.compile and device.type == "cuda") else learner   # the same network, optionally compiled, used for learning steps
         with self.on_device():                                            # make this worker's GPU the current one
             self.actor = make_net(args, device)                          # the network that plays
             self.actor.load_state_dict(learner.state_dict())              # start with the learner's weights
@@ -282,7 +284,7 @@ class Worker:
         with self.on_device():                                            # this worker's GPU
             with torch.no_grad():                                         # the targets are fixed before learning starts
                 with self.autocast():                                     # optionally in 16-bit floats
-                    _, value = self.learner(buf.obs.view((T + 1) * N, 3, S, S))   # the critic on every position of the rollout
+                    _, value = self.learn_net(buf.obs.view((T + 1) * N, 3, S, S))   # the critic on every position of the rollout
                 value = value.float().view(T + 1, N)                      # one estimate per step and game
                 targets = lambda_targets(value[:T], buf.rewards, buf.dones, value[T],   # value targets: TD(lambda)
                                          n=args.n_step, lam=args.lam, mode=args.target)   # with --lam
@@ -365,7 +367,7 @@ class Worker:
             if args.augment:                                              # random rotation/reflection
                 obs, mask, acts, own_t = self.symmetry(obs, mask, acts, own_t)   # applied to everything consistently
             with self.autocast():                                         # optionally in 16-bit floats
-                logits, v = self.learner(obs)                             # forward pass on the minibatch
+                logits, v = self.learn_net(obs)                           # forward pass on the minibatch (compiled if --compile)
             targets = self.mb_targets[idx]                                # the critic's targets
             if args.value_bins:                                           # classification value head
                 value_loss = hl_gauss_loss(self.learner.last_value_logits, targets)   # HL-Gauss cross-entropy
@@ -598,6 +600,8 @@ def main():
           f"{state['seconds']:.1f} s of training")                   # time
     if steady:                                                       # there was at least one update in this job
         print(f"average speed: {sum(steady) / len(steady):.0f} moves/s")   # the number the benchmark compares
+    steps_done = state.get("optimizer_steps", 0)                     # optimizer steps taken so far
+    print(f"optimizer steps: {steps_done} in {state['seconds']:.0f} s of training = {steps_done / max(state['seconds'], 1e-9):.1f} steps/s")   # update volume per second
 
 
 if __name__ == "__main__":   # only when run as a program, not when imported
