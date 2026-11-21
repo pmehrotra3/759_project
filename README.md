@@ -6,6 +6,24 @@ WarpZero trains an Othello agent with **no tree search during self-play**. Thous
 
 Every number in this file was measured on the Euler cluster's NVIDIA RTX 4000 Ada GPUs.
 
+## Final scoreboard
+
+WarpZero against AlphaZero, **equal hardware**: one GPU each, about 30 minutes of training each, the same network, AlphaZero searching 32 simulations per self-play move. WarpZero's score (wins + half the draws); 1,000 games network-only, 200 with search.
+
+| Board (game length) | WarpZero recipe | Networks only | WarpZero network vs AlphaZero + search | Both searching |
+|---|---|---|---|---|
+| 8×8 (≈60 moves) | 3-move lookahead + stability | **83.0%** (821–18–161) | **59.0%** (115–6–79) | **82.5%** (161–8–31) |
+| 10×10 (≈96 moves) | 8-move lookahead + stability | **94.2%** (940–4–56) | **81.2%** (161–3–36) | **88.7%** (176–3–21) |
+| 12×12 (≈140 moves) | 8-move lookahead + stability | **90.6%** (904–5–91) | **78.2%** (156–1–43) | **89.0%** (177–2–21) |
+
+All recipes share `--minibatches 16 --epochs 2 --lr 3e-4 --lr-decay --past-frac 0.2` (many small PPO-style steps per rollout, learning-rate decay, 20% of games against frozen past copies). The 10×10 and 12×12 runs add `--n-step 8 --lam 0.9`. The best lookahead depends on game length: the 8-move lookahead only ties AlphaZero-with-search on 8×8 (49.7%), and the 3-move lookahead loses it on 12×12.
+
+Against the **Edax** engine on 8×8 (network only, 100 games per level): the 8×8 recipe beats level 0 (83–2–15) and level 1 (54–1–45), and scores 14–3–83 at level 2, a ladder score of 2.15.
+
+**Scaled (4 GPUs, local SGD):** 3.2× the self-play moves per second of one GPU (56,456 against 17,614 on 12×12), but no extra strength within 30 minutes (86.6% / 72.0% / 87.3% on 12×12). At this training length the number of optimizer updates limits strength, not the amount of data.
+
+Jobs: training 125471 (8×8), 125451 (10×10), 125452 (12×12); comparisons 125529, 125463, 125464; Edax ladder 125532; scaled 125447 / 125461. AlphaZero runs 125335, 125379, 125381. Every training setting was run once, with no repeat seeds.
+
 ## Folders
 
 | Folder | What is in it |
@@ -186,7 +204,7 @@ WarpZero training, each switch on its own (job 125176, 4,096 games per GPU):
 
 ## Still untested or not done
 
-- 8×8 against AlphaZero with search is a tie (49.0–49.7%) for the 8-move recipes; the 3-move recipe won it (58.5%). More 8×8 variants are training.
+- 8×8 against AlphaZero with search needs the 3-move recipe (59.0%); the 8-move recipes tie it (49.0–49.7%). Adding the one-move teacher made 8×8 worse (44.0% and 35.2%).
 - More GPUs raise throughput (2.63–3.2× on 4 GPUs) but not strength within 30 minutes.
 - Every result comes from a single training run per setting; differences of a few dozen Elo between variants are within run-to-run noise.
 - Chess was suggested and deliberately not attempted: a correct GPU chess engine is a large job, and learning would not be visible within 45-minute jobs on these GPUs.
