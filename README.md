@@ -104,6 +104,37 @@ The improved WarpZero (`--minibatches 16 --epochs 2 --lr 3e-4`) on the same boar
 
 With many small updates WarpZero beats AlphaZero on every board size network to network and when both search. The one result it still loses is 12×12 against AlphaZero with search at play time; its 12×12 Elo curve was still rising steeply when the 30 minutes ran out (it played 13,900 moves/s there, against 19,100 on 10×10).
 
+### Everything from the literature report, on 12×12 (1 GPU, 30 minutes each, vs the same AlphaZero)
+
+Every row adds one thing to the improved recipe (`--minibatches 16 --epochs 2 --lr 3e-4`). Scores are WarpZero's: networks only / WarpZero network vs AlphaZero with 32-simulation search / both searching. Report: `reports/TD learning improvements for WarpZero.md` (not in git).
+
+| Added | Option | Updates in 30 min | Networks | vs AZ + search | Both search |
+|---|---|---|---|---|---|
+| nothing (3-move lookahead) | | 760 | 57.1% | 18.5% | 56.2% |
+| **8-move lookahead, λ = 0.9** | `--n-step 8 --lam 0.9` | 960 | **91.9%** | **74.0%** | **90.5%** |
+| 16-move lookahead | `--rollout 16 --n-step 16 --lam 0.9` | 386 | 69.8% | 43.8% | 70.3% |
+| **stability: lr decay + 20% games vs past copies** | `--lr-decay --past-frac 0.2` | 749 | **89.8%** | **78.5%** | **94.8%** |
+| one-move all-children teacher | `--teacher 1.0` | 503 | 80.5% | 57.8% | 70.3% |
+| 8-fold symmetry | `--augment` | 960 | 70.9% | 37.2% | 54.7% |
+| KataGo pooling + ownership/margin heads | `--global-pool --aux 0.5` | 771 | 32.4% | 12.0% | 36.0% |
+| HL-Gauss value + 2 value-only passes | `--value-bins 51 --value-epochs 2` | 564 | 15.1% | 4.3% | 6.8% |
+| all of the above together | | 281 | 8.8% | 3.0% | 6.5% |
+
+Jobs 125413–125426 (training), 125419–125420 and 125438–125443 (comparison). Longer lookahead and the stability package help most; the teacher helps despite costing a third of the updates; the KataGo heads and the classification value head hurt badly in 30-minute runs, and switching everything on mostly measures how much they slow training.
+
+The 8-move recipe on the other boards (jobs 125431–125432, 125444–125445): **10×10 93.0% / 78.5% / 95.3%**; **8×8 83.0% / 49.0% / 81.5%** (it ties AlphaZero-with-search on 8×8, where the 3-move recipe won 58.5%).
+
+**One-move lookahead at play time** (job 125448, 12×12, 8-move recipe): choosing moves by the value of every child position scored 83.4% against AlphaZero's network and 63.2% against AlphaZero with search, worse than playing the policy network directly (91.9% / 74.0%). WarpZero's policy is stronger than its value head.
+
+### Multi-GPU (12×12, 8 minutes per setting)
+
+| | 1 GPU | 2 GPUs | 4 GPUs |
+|---|---|---|---|
+| gradients averaged at every small step (`--sync step`, job 125415) | 17,742 moves/s | 15,133 (0.85×) | 16,837 (0.95×) |
+| local SGD, weights averaged once per update (`--sync update`, job 125427) | 17,614 moves/s | 32,574 (1.85×) | 46,411 (2.63×) |
+
+Averaging through the CPU at every one of the 32 small steps per update makes the GPUs wait on each other; averaging once per update scales.
+
 ### Speed
 
 Game engine, random players, step-by-step environment (job 125115):
@@ -140,7 +171,7 @@ WarpZero training, each switch on its own (job 125176, 4,096 games per GPU):
 
 ## Still untested or not done
 
-- The improved WarpZero still loses on 12×12 to AlphaZero with search at play time (18.5%).
+- With the 8-move recipe, WarpZero only ties AlphaZero-with-search on 8×8 (49.0%); a recipe combining the 8-move lookahead and the stability package is being trained on all three board sizes.
 - Every result comes from a single training run per setting; differences of a few dozen Elo between variants are within run-to-run noise.
 - Chess was suggested and deliberately not attempted: a correct GPU chess engine is a large job, and learning would not be visible within 45-minute jobs on these GPUs.
 - No run trained longer than about 30 minutes, and neither agent beats Edax level 1, so the long-run ranking of the two methods is still open.
