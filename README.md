@@ -126,6 +126,21 @@ The 8-move recipe on the other boards (jobs 125431–125432, 125444–125445): *
 
 **One-move lookahead at play time** (job 125448, 12×12, 8-move recipe): choosing moves by the value of every child position scored 83.4% against AlphaZero's network and 63.2% against AlphaZero with search, worse than playing the policy network directly (91.9% / 74.0%). WarpZero's policy is stronger than its value head.
 
+### One recipe for every board: 8-move lookahead + stability package (1 GPU, 30 minutes)
+
+`--minibatches 16 --epochs 2 --lr 3e-4 --n-step 8 --lam 0.9 --lr-decay --past-frac 0.2`, against the same AlphaZero runs (jobs 125450–125453 training, 125462–125465 comparison, 125466 Edax ladder):
+
+| Board | Networks | vs AZ + search | Both search |
+|---|---|---|---|
+| 8×8 | 83.5% (827–16–157) | 49.7% (98–3–99), a tie | 77.5% |
+| 10×10 | **94.2%** (940–4–56) | **81.2%** (161–3–36) | **88.7%** |
+| 12×12 | **90.6%** (904–5–91) | **78.2%** (156–1–43) | **89.0%** |
+| 12×12 with `--teacher 1.0` added | 83.3% | 59.5% | 76.0% |
+
+On 8×8 this recipe beats Edax at level 1 by the end of training (62–6–32, ladder score 2.12). The one cell not won is 8×8 against AlphaZero with search, where the older 3-move recipe scored 58.5%; three more 8×8 variants are training (jobs 125471–125473).
+
+**Scaled (4 GPUs, local SGD, 8-move recipe without the stability package; job 125447, comparison 125461):** 56,456 moves/s, 99.5M moves and 759 updates in 30 minutes. Against AlphaZero: 86.6% / 72.0% / 87.3%, no better than the same recipe on one GPU (91.9% / 74.0% / 90.5% with 960 updates). In 30-minute runs the number of optimizer updates, not the amount of self-play data, limits strength, so more GPUs did not buy more strength.
+
 ### Multi-GPU (12×12, 8 minutes per setting)
 
 | | 1 GPU | 2 GPUs | 4 GPUs |
@@ -171,7 +186,8 @@ WarpZero training, each switch on its own (job 125176, 4,096 games per GPU):
 
 ## Still untested or not done
 
-- With the 8-move recipe, WarpZero only ties AlphaZero-with-search on 8×8 (49.0%); a recipe combining the 8-move lookahead and the stability package is being trained on all three board sizes.
+- 8×8 against AlphaZero with search is a tie (49.0–49.7%) for the 8-move recipes; the 3-move recipe won it (58.5%). More 8×8 variants are training.
+- More GPUs raise throughput (2.63–3.2× on 4 GPUs) but not strength within 30 minutes.
 - Every result comes from a single training run per setting; differences of a few dozen Elo between variants are within run-to-run noise.
 - Chess was suggested and deliberately not attempted: a correct GPU chess engine is a large job, and learning would not be visible within 45-minute jobs on these GPUs.
 - No run trained longer than about 30 minutes, and neither agent beats Edax level 1, so the long-run ranking of the two methods is still open.
