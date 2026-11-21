@@ -51,11 +51,15 @@ class NetAgent:
 
 
 @torch.no_grad()                                                   # playing only, no learning
-def play_match(agent_a, agent_b, num_games, device, max_steps=400):
+def play_match(agent_a, agent_b, num_games, device, max_steps=400, random_plies=0):
     """Play num_games games between two agents and count the results for agent A.
 
     A plays black in the even-numbered games and white in the odd-numbered ones,
     so neither side gets the advantage of a colour.
+    random_plies: the first this-many moves of every game are random legal moves.
+    Two agents that always play their best move would otherwise repeat the same
+    game over and over; random openings make every game different, and are fair
+    because both agents get them.
     Returns a dict with wins, draws, losses (from A's point of view) and score
     (wins + half the draws, divided by the number of games).
     """
@@ -64,14 +68,18 @@ def play_match(agent_a, agent_b, num_games, device, max_steps=400):
     a_colour = (torch.arange(num_games, device=env.device) % 2).to(torch.int32)   # A's colour per game: 0 = black, 1 = white
     result = torch.zeros(num_games, device=env.device)             # A's result in each game, filled in when it ends
     finished = torch.zeros(num_games, dtype=torch.bool, device=env.device)   # which games have ended
-    for _ in range(max_steps):                                     # a game lasts at most ~120 steps; this is a safety limit
+    opening = RandomAgent()                                        # plays the random opening moves
+    for step in range(max_steps):                                  # a game lasts at most ~120 steps; this is a safety limit
         mover = env.side.clone()                                   # who is to move in each game, before the step
         a_turn = mover == a_colour                                 # games where it is A's turn
         actions = torch.zeros(num_games, dtype=torch.int64, device=env.device)   # the action for every game
-        if a_turn.any():                                           # A has at least one position to play
-            actions[a_turn] = agent_a(env.obs[a_turn], env.mask[a_turn])   # A sees only its own positions
-        if (~a_turn).any():                                        # B has at least one position to play
-            actions[~a_turn] = agent_b(env.obs[~a_turn], env.mask[~a_turn])   # B sees only its own positions
+        if step < random_plies:                                    # still in the random opening
+            actions = opening(env.obs, env.mask)                   # every game gets a random legal move
+        else:                                                      # the agents play
+            if a_turn.any():                                       # A has at least one position to play
+                actions[a_turn] = agent_a(env.obs[a_turn], env.mask[a_turn])   # A sees only its own positions
+            if (~a_turn).any():                                    # B has at least one position to play
+                actions[~a_turn] = agent_b(env.obs[~a_turn], env.mask[~a_turn])   # B sees only its own positions
         env.step(actions)                                          # play all the actions
         ended = env.done & ~finished                               # games that ended now for the first time
         a_reward = torch.where(a_turn, env.reward, -env.reward)    # the reward is seen by the mover; flip it if B moved
