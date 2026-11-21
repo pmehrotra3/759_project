@@ -29,3 +29,5 @@ __pycache__/
 *.pt
 # The throughput benchmark program built by the Makefile
 interface/bench_throughput
+# Jeffrey's single-game search test, built by alphazero/Makefile
+alphazero/test_mcts
