@@ -3,7 +3,8 @@
 # The Mac is the source of truth: code is only edited here, then pushed over.
 #
 #   ./sync_to_euler.sh          send the code to Euler
-#   ./sync_to_euler.sh pull     bring the job results back from Euler
+#   ./sync_to_euler.sh pull     bring the job results back from Euler (logs and tables, not checkpoints)
+#   ./sync_to_euler.sh pull-all the same, plus every network checkpoint (*.pt, gigabytes)
 
 # Stop at the first command that fails
 set -e
@@ -14,14 +15,17 @@ HOST=euler
 # Where the project lives on the cluster (inside the home folder)
 DEST=759_project
 
-# If the first argument is "pull", copy results back instead of sending code
-if [ "$1" = "pull" ]; then
+# If the first argument is "pull" or "pull-all", copy results back instead of sending code
+if [ "$1" = "pull" ] || [ "$1" = "pull-all" ]; then
     # Make sure the local results folder exists
     mkdir -p results
-    # Copy every result file from Euler into the local results folder
-    rsync -az "$HOST:$DEST/results/" results/
+    # Checkpoints are skipped unless asked for: they are gigabytes, and Euler's login
+    # node drops long transfers. The logs, Elo tables and job outputs are a few megabytes.
+    SKIP=$([ "$1" = "pull" ] && echo "--exclude=*.pt" || true)
+    # Copy the result files from Euler into the local results folder (--partial keeps half-copied files for a retry)
+    rsync -az --partial $SKIP "$HOST:$DEST/results/" results/
     # Say what happened
-    echo "Pulled results from $HOST:$DEST/results/"
+    echo "Pulled results from $HOST:$DEST/results/ $([ -n "$SKIP" ] && echo "(checkpoints left on Euler)")"
     # Nothing else to do
     exit 0
 fi
