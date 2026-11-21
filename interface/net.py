@@ -24,34 +24,54 @@ PASS_ACTION = 64   # the action number that means "pass"
 
 
 class ResidualBlock(nn.Module):
-    """Two 3x3 convolutions with a shortcut around them."""
+    """Two 3x3 convolutions with a shortcut around them.
 
-    def __init__(self, channels):
+    global_pool (KataGo): after the first convolution, the average and the maximum of every
+    channel over the whole board are turned into a per-channel bias, so every square can
+    "see" the whole board in one step instead of only its 3x3 neighbourhood.
+    """
+
+    def __init__(self, channels, global_pool=False):
         super().__init__()                                                        # set up the PyTorch module machinery
-        self.conv1 = nn.Conv2d(channels, channels, 3, padding=1, bias=False)      # first 3x3 convolution (keeps the 8x8 size)
+        self.conv1 = nn.Conv2d(channels, channels, 3, padding=1, bias=False)      # first 3x3 convolution (keeps the board size)
         self.bn1 = nn.BatchNorm2d(channels)                                       # keeps the numbers in a healthy range
         self.conv2 = nn.Conv2d(channels, channels, 3, padding=1, bias=False)      # second 3x3 convolution
         self.bn2 = nn.BatchNorm2d(channels)                                       # normalise again
+        self.pool_fc = nn.Linear(2 * channels, channels) if global_pool else None # board-wide summary -> one bias per channel
 
     def forward(self, x):
         y = F.relu(self.bn1(self.conv1(x)))   # convolution -> normalise -> keep only positive values
+        if self.pool_fc is not None:          # global pooling is switched on
+            summary = torch.cat([y.mean(dim=(2, 3)), y.amax(dim=(2, 3))], dim=1)   # average and maximum of each channel over the board
+            y = y + self.pool_fc(summary)[:, :, None, None]   # add the resulting bias to every square
         y = self.bn2(self.conv2(y))           # convolution -> normalise
         return F.relu(x + y)                  # add the input back in (the shortcut), then relu
 
 
 class OthelloNet(nn.Module):
-    """A small residual network with a policy head and a value head."""
+    """A small residual network with a policy head and a value head.
 
-    def __init__(self, channels=64, blocks=4, board_size=8):
+    Optional extras (all off by default, so the original network is unchanged):
+      global_pool : KataGo-style board-wide pooling inside every residual block
+      value_bins  : > 0 turns the value head into a classifier over that many bins on [-1, 1]
+                    (HL-Gauss, Farebrother et al. 2024); forward() still returns the expected value
+      aux_heads   : KataGo-style extra outputs, trained only as extra losses:
+                    final owner of every square, and the final disc margin
+    """
+
+    def __init__(self, channels=64, blocks=4, board_size=8, global_pool=False, value_bins=0, aux_heads=False):
         super().__init__()                                                        # set up the PyTorch module machinery
-        self.board_size = board_size                                              # squares along one side (saved with checkpoints)
+        self.config = dict(channels=channels, blocks=blocks, board_size=board_size,   # everything needed to rebuild it
+                           global_pool=global_pool, value_bins=value_bins, aux_heads=aux_heads)   # (saved with checkpoints)
+        self.board_size = board_size                                              # squares along one side
         squares = board_size * board_size                                         # squares on the board
-        self.channels = channels                                                  # remember the width (saved with checkpoints)
-        self.blocks = blocks                                                      # remember the depth (saved with checkpoints)
+        self.channels = channels                                                  # the width
+        self.blocks = blocks                                                      # the depth
+        self.value_bins = value_bins                                              # 0 = ordinary tanh value
         # ---- body: turns the 3 input planes into 'channels' feature planes ----
         self.stem_conv = nn.Conv2d(OBS_PLANES, channels, 3, padding=1, bias=False)   # first convolution, 3 planes in
         self.stem_bn = nn.BatchNorm2d(channels)                                   # normalise its output
-        self.tower = nn.Sequential(*[ResidualBlock(channels) for _ in range(blocks)])   # the stack of residual blocks
+        self.tower = nn.Sequential(*[ResidualBlock(channels, global_pool) for _ in range(blocks)])   # the stack of residual blocks
         # ---- policy head: which action looks good ----
         self.policy_conv = nn.Conv2d(channels, 2, 1, bias=False)                  # squeeze down to 2 planes
         self.policy_bn = nn.BatchNorm2d(2)                                        # normalise them
@@ -60,7 +80,16 @@ class OthelloNet(nn.Module):
         self.value_conv = nn.Conv2d(channels, 1, 1, bias=False)                   # squeeze down to 1 plane
         self.value_bn = nn.BatchNorm2d(1)                                         # normalise it
         self.value_fc1 = nn.Linear(squares, 64)                                   # one number per square -> 64 hidden numbers
-        self.value_fc2 = nn.Linear(64, 1)                                         # 64 hidden numbers -> one value
+        self.value_fc2 = nn.Linear(64, value_bins if value_bins else 1)           # 64 hidden numbers -> one value, or one score per bin
+        if value_bins:                                                            # classification value head
+            self.register_buffer("bin_centers", torch.linspace(-1.0, 1.0, value_bins))   # the value each bin stands for
+        # ---- auxiliary heads (extra training signal only) ----
+        self.aux = aux_heads                                                      # remember whether they exist
+        if aux_heads:                                                             # KataGo-style extra outputs
+            self.own_conv = nn.Conv2d(channels, 1, 1)                             # one number per square: who will own it at the end
+            self.margin_fc = nn.Linear(64, 1)                                     # the final disc margin, scaled to -1..+1
+        self.last_value_logits = None                                             # value-bin scores of the last forward pass (for the loss)
+        self.last_aux = None                                                      # auxiliary outputs of the last forward pass (for the loss)
 
     def forward(self, obs):
         x = F.relu(self.stem_bn(self.stem_conv(obs)))         # first convolution
@@ -69,8 +98,42 @@ class OthelloNet(nn.Module):
         logits = self.policy_fc(p.flatten(1))                 # flatten to [N, 2*S*S], then one score per action
         v = F.relu(self.value_bn(self.value_conv(x)))         # value head: squeeze to 1 plane
         v = F.relu(self.value_fc1(v.flatten(1)))              # flatten to [N, S*S], then the hidden layer
-        value = torch.tanh(self.value_fc2(v)).squeeze(1)      # one number per position, squashed into -1..+1
+        out = self.value_fc2(v)                               # one number, or one score per value bin
+        if self.value_bins:                                   # classification value head
+            self.last_value_logits = out                      # keep the bin scores for the loss
+            value = (F.softmax(out.float(), dim=1) * self.bin_centers).sum(dim=1)   # expected value over the bins
+        else:                                                 # ordinary value head
+            value = torch.tanh(out).squeeze(1)                # one number per position, squashed into -1..+1
+        if self.aux:                                          # auxiliary heads
+            own = torch.tanh(self.own_conv(x)).flatten(1)     # [N, S*S]: +1 = the mover will own it, -1 = the opponent will
+            margin = torch.tanh(self.margin_fc(v)).squeeze(1) # [N]: final disc margin / squares, seen by the mover
+            self.last_aux = (own, margin)                     # keep them for the loss
         return logits, value                                  # raw action scores and the value
+
+
+def net_from_checkpoint(ckpt, device):
+    """Rebuild the network saved in a checkpoint (older checkpoints only stored width, depth and board size)."""
+    config = ckpt.get("net_config") or dict(channels=ckpt["channels"], blocks=ckpt["blocks"],
+                                             board_size=ckpt.get("board_size", 8))   # the options it was built with
+    net = OthelloNet(**config).to(device)                     # an empty network of the same shape
+    net.load_state_dict(ckpt["model"])                        # with the saved weights
+    return net                                                # ready to use
+
+
+def hl_gauss_loss(bin_logits, target, sigma_ratio=0.75):
+    """HL-Gauss value loss (Farebrother et al. 2024): cross-entropy against a Gaussian smeared over the bins.
+
+    bin_logits: [N, B] value-bin scores; target: [N] values in [-1, 1].
+    The Gaussian's width is sigma_ratio x the bin width.
+    """
+    bins = bin_logits.shape[1]                                # number of bins
+    width = 2.0 / (bins - 1)                                  # distance between bin centers on [-1, 1]
+    edges = torch.linspace(-1.0 - width / 2, 1.0 + width / 2, bins + 1, device=target.device)   # bin edges
+    sigma = sigma_ratio * width                               # spread of the Gaussian
+    cdf = torch.special.ndtr((edges[None, :] - target[:, None].float()) / sigma)   # probability mass left of each edge
+    probs = cdf[:, 1:] - cdf[:, :-1]                          # mass inside each bin
+    probs = probs / probs.sum(dim=1, keepdim=True).clamp_min(1e-8)   # make every row add up to 1
+    return -(probs * F.log_softmax(bin_logits.float(), dim=1)).sum(dim=1).mean()   # cross-entropy
 
 
 def masked_log_probs(logits, mask):

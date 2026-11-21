@@ -183,4 +183,35 @@ int envn_step(int size, int n, void *cells, void *side, void *obs, void *mask, v
 #endif                                                                // end of the choice
 }
 
+// Build k child positions (see child_one in othello_n.cuh) for one-move lookahead.
+//   parents: [p, 3, S, S] network input of the parent positions
+//   parent, action: [k] which parent each child comes from, and the move played
+//   obs, mask, term, is_term: [k, ...] outputs for the children
+int envn_children(int size, int k, const void *parents, const void *parent, const void *action,
+                  void *obs, void *mask, void *term, void *is_term, int on_gpu, int device, void *stream) {
+    const float *pp = (const float *)parents;                         // the parents' input planes
+    const int32_t *pi = (const int32_t *)parent, *ai = (const int32_t *)action;   // which parent, which move
+    float *o = (float *)obs, *t = (float *)term;                      // child inputs and finished-game results
+    uint8_t *m = (uint8_t *)mask, *it = (uint8_t *)is_term;           // child masks and finished-game flags
+    if (k == 0) return 0;                                             // nothing to do
+    if (!on_gpu) {                                                    // CPU memory
+        DISPATCH_SIZE(size, children_cpu<S>(k, pp, pi, ai, o, m, t, it));   // the plain loop for this board size
+        return 0;                                                     // done
+    }
+#ifdef __CUDACC__                                                     // the GPU path only exists when built with nvcc
+    int before = 0;                                                   // the caller's current GPU
+    cudaError_t err = cudaGetDevice(&before);                         // remember it
+    if (err != cudaSuccess) return (int)err;                          // report a problem
+    err = cudaSetDevice(device);                                      // launch on the GPU that owns the memory
+    if (err != cudaSuccess) return (int)err;                          // report a bad device number
+    DISPATCH_SIZE(size, children_gpu<S>(k, pp, pi, ai, o, m, t, it, (cudaStream_t)stream));   // one thread per child
+    err = cudaGetLastError();                                         // 0 if the launch was accepted
+    cudaSetDevice(before);                                            // put the caller's GPU back
+    return (int)err;                                                  // report how the launch went
+#else                                                                 // built without CUDA
+    (void)device; (void)stream;                                       // unused in this build
+    return ENV_ERR_NO_CUDA;                                           // cannot do GPU work
+#endif                                                                // end of the choice
+}
+
 } // end of extern "C"

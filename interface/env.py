@@ -24,6 +24,7 @@
 # The same class also works on the CPU (device "cpu"), using the CPU build of
 # the library, so the whole training loop can be tried on a laptop.
 # ---------------------------------------------------------------------------
+import contextlib   # a 'do nothing' context manager
 import ctypes    # lets Python call functions in a compiled C library
 import os        # file paths
 
@@ -59,6 +60,8 @@ def _load_library(want_gpu):
     lib.envn_reset.argtypes = [_INT, _INT] + [_PTR] * 6 + [_INT, _INT, _PTR]  # size, n, 6 array addresses, on_gpu, device, stream
     lib.envn_step.restype = _INT                                              # returns an error code
     lib.envn_step.argtypes = [_INT, _INT] + [_PTR] * 7 + [_INT, _INT, _PTR]   # size, n, 6 arrays + actions, on_gpu, device, stream
+    lib.envn_children.restype = _INT                                          # child positions for one-move lookahead
+    lib.envn_children.argtypes = [_INT, _INT] + [_PTR] * 7 + [_INT, _INT, _PTR]   # size, k, 7 arrays, on_gpu, device, stream
     return lib                                                                # ready to call
 
 
@@ -154,3 +157,59 @@ class OthelloEnv:
     def illegal(self):
         """True for every game whose last action was illegal and had to be replaced."""
         return (self.status & STATUS_ILLEGAL).bool()               # pick out the "illegal" flag
+
+
+# ---------------------------------------------------------------------------
+# One-move lookahead: the position after every legal move, evaluated in one batch
+# ---------------------------------------------------------------------------
+_LIBRARIES = {}   # the loaded library, one for CPU use and one for GPU use
+
+
+def children(obs, mask):
+    """Every legal move of every position, played out.
+
+    obs : [B, 3, S, S] positions (network input), mask: [B, S*S+1] legal actions (bool or 0/1)
+    Returns (parent [k], action [k], child_obs [k, 3, S, S], child_mask [k, S*S+1],
+             term_value [k], is_term [k]) where child k is position parent[k] after action[k],
+    seen by the player to move in the child. For a finished game is_term is True and
+    term_value is the real result for that player.
+    """
+    on_gpu = obs.is_cuda                                       # where the positions are
+    if on_gpu not in _LIBRARIES:                               # first use on this kind of device
+        _LIBRARIES[on_gpu] = _load_library(on_gpu)             # load the matching library
+    lib = _LIBRARIES[on_gpu]                                   # the compiled code
+    S = obs.shape[-1]                                          # board side
+    dev = obs.device                                           # where everything goes
+    obs = obs.float().contiguous()                             # the kernel reads 32-bit floats in order
+    pairs = mask.bool().nonzero()                              # (row, action) of every legal move
+    parent = pairs[:, 0].to(torch.int32).contiguous()          # which position each child comes from
+    action = pairs[:, 1].to(torch.int32).contiguous()          # which move was played
+    k = parent.numel()                                         # number of children
+    child_obs = torch.empty(k, 3, S, S, device=dev)            # their network input
+    child_mask = torch.empty(k, S * S + 1, dtype=torch.uint8, device=dev)   # their legal actions
+    term = torch.empty(k, device=dev)                          # real results of finished games
+    is_term = torch.empty(k, dtype=torch.uint8, device=dev)    # which children are finished games
+    index = dev.index if (on_gpu and dev.index is not None) else (torch.cuda.current_device() if on_gpu else 0)   # GPU number
+    stream = _PTR(torch.cuda.current_stream(dev).cuda_stream) if on_gpu else _PTR(0)   # PyTorch's current stream
+    err = lib.envn_children(S, k, _PTR(obs.data_ptr()), _PTR(parent.data_ptr()), _PTR(action.data_ptr()),
+                            _PTR(child_obs.data_ptr()), _PTR(child_mask.data_ptr()), _PTR(term.data_ptr()),
+                            _PTR(is_term.data_ptr()), int(on_gpu), index, stream)   # build them all at once
+    if err != 0:                                               # the library reported a problem
+        raise RuntimeError(f"envn_children failed with error {err}")   # stop with the error number
+    return parent.long(), action.long(), child_obs, child_mask, term, is_term.bool()   # everything about the children
+
+
+@torch.no_grad()                                               # lookahead needs no gradients
+def one_ply_q(net, obs, mask, autocast=None):
+    """Value of every legal move, seen by the player to move: q(s, a) = -V(child), or the real result.
+
+    Returns q [B, S*S+1] with -inf for illegal moves.
+    """
+    parent, action, child_obs, _, term, is_term = children(obs, mask)   # every child position
+    ctx = autocast if autocast is not None else contextlib.nullcontext()   # optionally in 16-bit floats
+    with ctx:                                                  # the network's opinion of every child
+        _, child_value = net(child_obs)                        # one batched forward pass
+    child_value = torch.where(is_term, term, child_value.float())   # finished games use the real result
+    q = torch.full(mask.shape, float("-inf"), device=obs.device)   # start with every move illegal
+    q[parent, action] = -child_value                           # what is good for the opponent is bad for the mover
+    return q                                                   # one value per legal move

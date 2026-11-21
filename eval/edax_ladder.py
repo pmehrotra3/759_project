@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.join(ROOT, "interface"))                     # so "fr
 sys.path.insert(0, os.path.join(ROOT, "alphazero"))                     # so "from az import ..." works
 
 from env import OthelloEnv                                   # our game environment (the referee)
-from net import OthelloNet                                   # the shared network
+from net import OthelloNet, net_from_checkpoint                                   # the shared network
 from match import NetAgent, RandomAgent                      # network-only agent, and random opening moves
 from edax import Edax, DEFAULT_EDAX, action_to_name, name_to_action   # talking to Edax
 from flops import tdzero_flops_per_move                      # compute for runs that did not record it
@@ -138,8 +138,7 @@ def main():
         for path in args.paths:                                       # every run (or file)
             for f in checkpoints_of(path, args.max_checkpoints):      # every chosen checkpoint
                 ckpt = torch.load(f, map_location=args.device)        # read the file
-                net = OthelloNet(ckpt["channels"], ckpt["blocks"], ckpt.get("board_size", 8)).to(args.device)   # rebuild the network
-                net.load_state_dict(ckpt["model"])                    # with the saved weights
+                net = net_from_checkpoint(ckpt, args.device)   # rebuild the network
                 net.eval()                                            # playing mode
                 if args.sims:                                         # play with search
                     from az import AlphaZeroAgent                     # the search (needs alphazero/libaz.so)

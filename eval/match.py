@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from env import OthelloEnv              # the game environment
 from net import masked_log_probs        # turns network scores into legal-only probabilities
+from env import one_ply_q               # value of every legal move, by playing it out one step
 
 
 class RandomAgent:
@@ -48,6 +49,23 @@ class NetAgent:
         if self.greedy:                                            # strongest play
             return log_probs.argmax(dim=1)                         # the most likely legal action
         return torch.multinomial(log_probs.exp(), 1).squeeze(1)    # or draw one at random from the policy
+
+
+class OnePlyAgent:
+    """Looks one move ahead: plays every legal move, asks the value network about each resulting
+    position, and picks the best one. (A tiny search at play time, so it is reported separately
+    from search-free play.)"""
+
+    def __init__(self, net):
+        self.net = net                                             # the policy/value network
+
+    @torch.no_grad()                                               # playing only, no learning
+    def __call__(self, obs, mask):
+        was_training = self.net.training                           # remember the network's mode
+        self.net.eval()                                            # use the stored normalisation statistics
+        q = one_ply_q(self.net, obs, mask)                         # value of every legal move for the player to move
+        self.net.train(was_training)                               # put the mode back
+        return q.argmax(dim=1)                                     # the best one (illegal moves are minus infinity)
 
 
 @torch.no_grad()                                                   # playing only, no learning

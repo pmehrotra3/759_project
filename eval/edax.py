@@ -29,7 +29,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the pr
 sys.path.insert(0, os.path.join(ROOT, "interface"))                     # so "from env import ..." works
 
 from env import OthelloEnv                  # our game environment (keeps the board)
-from net import OthelloNet                  # the shared network
+from net import OthelloNet, net_from_checkpoint                  # the shared network
 from match import NetAgent, RandomAgent     # the agent that plays from the network, and a random one
 
 PASS_ACTION = 64                            # our action number for "pass"
@@ -164,8 +164,7 @@ def main():
     torch.manual_seed(args.seed)                                         # same openings every run
 
     ckpt = torch.load(args.checkpoint, map_location=args.device)         # read the checkpoint
-    net = OthelloNet(ckpt["channels"], ckpt["blocks"], ckpt.get("board_size", 8)).to(args.device)   # rebuild the network
-    net.load_state_dict(ckpt["model"])                                   # with the saved weights
+    net = net_from_checkpoint(ckpt, args.device)   # rebuild the network
     net.eval()                                                           # playing mode
     agent = NetAgent(net, greedy=True)                                   # always plays its most likely move
     env = OthelloEnv(1, args.device)                                     # one game, to keep track of the board
