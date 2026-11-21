@@ -31,7 +31,7 @@ nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 make -C interface libothello_env.so
 # First make sure the 3-step TD targets are right
 "$PY" tdzero/test_targets.py
-# Then train: 4096 games side by side, stopping cleanly before the job's time limit.
+# Then train with the single-GPU speed-ups on: 4096 games side by side, stopping cleanly before the job's time limit.
 # -u makes Python print each line immediately, so progress can be followed in the output file.
-"$PY" -u tdzero/train.py --games 4096 --rollout 8 --updates 600 --eval-every 100 \
+"$PY" -u tdzero/train.py --games 4096 --rollout 8 --updates 600 --eval-every 100 --amp --graph --overlap \
     --out "results/tdzero_$SLURM_JOB_ID" --time-limit 30 "$@"

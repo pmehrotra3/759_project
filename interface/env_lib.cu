@@ -62,10 +62,15 @@ int env_reset(int n, void *black, void *white, void *side, void *obs, void *mask
         return 0;                      // done
     }
 #ifdef __CUDACC__                      // the GPU path only exists when built with nvcc
-    cudaError_t err = cudaSetDevice(device);          // make sure we launch on the GPU that owns the memory
+    int before = 0;                                   // the GPU that was current when we were called
+    cudaError_t err = cudaGetDevice(&before);         // remember it, so the caller's choice is not disturbed
+    if (err != cudaSuccess) return (int)err;          // report a problem
+    err = cudaSetDevice(device);                      // make sure we launch on the GPU that owns the memory
     if (err != cudaSuccess) return (int)err;          // report a bad device number
     env_reset_gpu(e, (cudaStream_t)stream);           // queue the kernel on PyTorch's stream, so it runs in order
-    return (int)cudaGetLastError();                   // 0 if the launch was accepted
+    err = cudaGetLastError();                         // 0 if the launch was accepted
+    cudaSetDevice(before);                            // put the caller's GPU back as the current one
+    return (int)err;                                  // report how the launch went
 #else                                  // built without CUDA
     (void)device; (void)stream;        // these are unused in this build
     return ENV_ERR_NO_CUDA;            // the caller asked for something this build cannot do
@@ -83,10 +88,15 @@ int env_step(int n, void *black, void *white, void *side, void *obs, void *mask,
         return 0;                                     // done
     }
 #ifdef __CUDACC__                                     // the GPU path only exists when built with nvcc
-    cudaError_t err = cudaSetDevice(device);          // make sure we launch on the GPU that owns the memory
+    int before = 0;                                   // the GPU that was current when we were called
+    cudaError_t err = cudaGetDevice(&before);         // remember it, so the caller's choice is not disturbed
+    if (err != cudaSuccess) return (int)err;          // report a problem
+    err = cudaSetDevice(device);                      // make sure we launch on the GPU that owns the memory
     if (err != cudaSuccess) return (int)err;          // report a bad device number
     env_step_gpu(e, (const int32_t *)actions, (cudaStream_t)stream);   // queue the kernel on PyTorch's stream
-    return (int)cudaGetLastError();                   // 0 if the launch was accepted
+    err = cudaGetLastError();                         // 0 if the launch was accepted
+    cudaSetDevice(before);                            // put the caller's GPU back as the current one
+    return (int)err;                                  // report how the launch went
 #else                                                 // built without CUDA
     (void)device; (void)stream;                       // these are unused in this build
     return ENV_ERR_NO_CUDA;                           // the caller asked for something this build cannot do
