@@ -180,6 +180,31 @@ Strength after 30 minutes on one GPU, against AlphaZero (jobs 125782–125783 tr
 | 32 | 89.4% | 69.0% | 85.5% |
 | **64** | **92.6%** (924–5–71) | **87.0%** (174–0–26) | **89.7%** (179–1–20) |
 
+### Asynchronous training (12×12)
+
+`tdzero/train_async.py`: actor processes play self-play without stopping and queue every rollout (with each move's probability and each position's value); the learner keeps the 4 most recent rollouts and takes optimizer steps continuously on random minibatches, publishing its weights through shared CPU memory every 16 steps. Value targets come from the actors' recorded values, and the PPO ratio corrects for the weight lag (6–7 versions on average at 512 positions per step).
+
+Speed, 8 minutes per setting (jobs 125807–125808):
+
+| GPUs | Self-play moves/s | Learner steps/s, 2,048 per step | Learner steps/s, 512 per step |
+|---|---|---|---|
+| 1 (shared by actor and learner) | 55,651–56,926 | 10.4 | 56.9 |
+| 2 (learner + 1 actor) | 108,562–109,356 | 22.7 | 111.7 |
+| 4 (learner + 3 actors) | 278,496–298,907 | 21.1 | 86.4 |
+
+Two earlier versions failed on Euler: the first never started learning because it drained the queue before every step while the actors kept refilling it, and the second recomputed every rollout's targets with the learner's network, which held the learner to 3–6 steps/s.
+
+Strength after 30 minutes against AlphaZero (jobs 125810–125811 training, 125825–125826 comparison), next to the synchronous runs:
+
+| 12×12, 30 min | Steps/s | Moves/s | Networks | vs AZ + search | Both search |
+|---|---|---|---|---|---|
+| synchronous, 64 small steps, 1 GPU | 65.8 (6-min test) | 16,859 (6-min test) | 92.6% | **87.0%** | 89.7% |
+| asynchronous, 1 GPU (equal hardware) | 45.0 | 43,643 | 89.7% | 72.5% | **92.0%** |
+| asynchronous, 4 GPUs (scaled) | 96.7 | 281,396 | **94.2%** | 80.2% | 91.0% |
+| synchronous, 4 GPUs, games split (scaled; jobs 125789, 125806) | 38.7 | 39,707 | 93.1% | 81.0% | 91.0% |
+
+Asynchronous training produces far more self-play (507 million moves in 30 minutes on 4 GPUs) and the strongest network-to-network result, but it does not beat the synchronous 64-step recipe against AlphaZero with search. Our reading, not yet tested: its data is several weight versions old, its targets come from the actors' older values, and with 512-position steps it uses each position about once at most, while the synchronous recipe uses every position twice. Raw update count is not the whole story; how fresh and how well-used the data is matters too.
+
 ### Multi-GPU (12×12, 8 minutes per setting)
 
 | | 1 GPU | 2 GPUs | 4 GPUs |
