@@ -205,6 +205,18 @@ Strength after 30 minutes against AlphaZero (jobs 125810–125811 training, 1258
 
 Asynchronous training produces far more self-play (507 million moves in 30 minutes on 4 GPUs) and the strongest network-to-network result, but it does not beat the synchronous 64-step recipe against AlphaZero with search. Our reading, not yet tested: its data is several weight versions old, its targets come from the actors' older values, and with 512-position steps it uses each position about once at most, while the synchronous recipe uses every position twice. Raw update count is not the whole story; how fresh and how well-used the data is matters too.
 
+#### With a staleness limit (`--max-lag 4 --max-reuse 2`)
+
+Rollouts played with weights more than 4 versions behind the learner are dropped from the buffer (also on arrival), and a rollout is removed once every position was used twice. Same 30-minute 12×12 setting, 512 positions per step (jobs 128204–128206 training, 128245–128247 comparison):
+
+| GPUs | Steps/s | Moves/s | Avg lag | Uses per position | Networks | vs AZ + search | Both search |
+|---|---|---|---|---|---|---|---|
+| 1 (equal hardware) | 42.0 | 45,815 | 3.2 | 0.48 | 86.0% | 69.5% | 88.5% |
+| 2 (learner + 1 actor) | 97.6 | 88,442 | 3.3 | 0.58 | **94.2%** (939–5–56) | **86.5%** (173–0–27) | **94.0%** (188–0–12) |
+| 4 (learner + 3 actors) | 96.1 | 258,823 | 3.6 | 0.19 | 92.8% | 84.5% | 88.7% |
+
+The limit halves the data's age (3–4 versions instead of 6–7). With the learner on its own GPU, that lifts the score against AlphaZero with search from 80.2% (4 GPUs, no limit) to 86.5% (2 GPUs), level with the synchronous 64-step recipe (87.0%), and gives the best both-searching score of any run (94.0%). On one shared GPU it does not help (69.5%). No rollout was ever used twice: the learner takes in at most about 50,000 positions per second, so rollouts went stale before it came back to them, and with 3 actors 81% of the self-play was thrown away. More actors than the learner can use only add waste.
+
 ### Multi-GPU (12×12, 8 minutes per setting)
 
 | | 1 GPU | 2 GPUs | 4 GPUs |

@@ -60,6 +60,8 @@ def parse_args():
     p.add_argument("--actor-gpus", default="0", help="GPU numbers for actor processes, e.g. 1,2,3 (repeat a number for two actors on one GPU)")   # who plays
     p.add_argument("--learner-gpu", type=int, default=0, help="GPU number of the learner")              # who learns
     p.add_argument("--replay", type=int, default=4, help="most recent rollouts kept for learning")       # how much data is reused
+    p.add_argument("--max-lag", type=int, default=0, help="drop rollouts played more than this many weight versions ago (0 = no limit)")   # staleness limit
+    p.add_argument("--max-reuse", type=float, default=0, help="remove a rollout after each position was used this many times (0 = no limit)")   # reuse budget
     p.add_argument("--minibatch", type=int, default=2048, help="positions per optimizer step")           # step size in data
     p.add_argument("--publish-every", type=int, default=16, help="optimizer steps between sending weights to the actors")   # weight freshness
     p.add_argument("--queue", type=int, default=4, help="finished rollouts that may wait in the queue")  # actors pause when it is full
@@ -166,16 +168,48 @@ def actor_main(rank, gpu, args, shared_weights, version, rollouts, stop):
 
 
 class Buffer:
-    """The learner's copy of the most recent rollouts, on its GPU, with their training targets."""
+    """The learner's copy of recent rollouts, on its GPU, with their training targets.
 
-    def __init__(self, size):
-        self.items = collections.deque(maxlen=size)                       # oldest rollouts drop out automatically
+    Two limits keep the data fresh and well used (both off when set to 0):
+      --max-lag L   : a rollout played with weights more than L versions behind the learner is dropped
+      --max-reuse R : a rollout is removed once the learner has used R times as many positions as it holds;
+                      it is read in a shuffled order, so every position is used R times (like R epochs)
+    At most --replay rollouts are kept; when a new one arrives and the buffer is full, the oldest goes.
+    """
 
-    def add(self, item, device):
-        """Move a rollout to the learner's GPU."""
+    def __init__(self, size, max_lag, max_reuse):
+        self.items = []                                                   # the rollouts, oldest first
+        self.size = size                                                  # most rollouts kept
+        self.max_lag = max_lag                                            # staleness limit in versions (0 = none)
+        self.max_reuse = max_reuse                                        # uses per position before removal (0 = no limit)
+        self.dropped_stale = 0                                            # rollouts dropped for being too old
+        self.used_up = 0                                                  # rollouts removed after being fully used
+        self.positions_used = 0                                           # positions trained on (for the reuse figure)
+
+    def too_old(self, version, now):
+        """Was this rollout played with weights more than --max-lag versions ago?"""
+        return self.max_lag > 0 and now - version > self.max_lag          # only when the limit is on
+
+    def prune(self, now):
+        """Drop every stored rollout that has become too old."""
+        keep = [it for it in self.items if not self.too_old(it["version"], now)]   # the fresh ones
+        self.dropped_stale += len(self.items) - len(keep)                 # count the rest
+        self.items = keep                                                 # keep only the fresh ones
+
+    def add(self, item, device, now):
+        """Move a rollout to the learner's GPU (or drop it straight away if it is already too old)."""
+        if self.too_old(item["version"], now):                            # it waited too long in the queue
+            self.dropped_stale += 1                                       # count it
+            return None                                                   # and do not keep it
         g = {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in item.items()}   # every tensor onto the learner GPU
         g["obs"] = g["obs"].float()                                       # 0/1 bytes back to floats for the network
-        self.items.append(g)                                              # keep it
+        T, N = g["acts"].shape                                            # its size
+        g["order"] = torch.randperm(T * N, device=device)                 # a shuffled reading order
+        g["cursor"] = 0                                                   # how far along that order the learner is
+        g["budget"] = self.max_reuse * T * N if self.max_reuse > 0 else float("inf")   # positions it may still give
+        if len(self.items) >= self.size:                                  # the buffer is full
+            self.items.pop(0)                                             # the oldest rollout goes
+        self.items.append(g)                                              # keep the new one
         return g                                                          # the stored copy
 
     @torch.no_grad()                                                      # targets need no gradients
@@ -187,10 +221,20 @@ class Buffer:
         g["tgt"] = tgt.reshape(-1)                                        # one target per position
 
     def minibatch(self, size):
-        """A random minibatch from one random stored rollout."""
-        it = self.items[torch.randint(len(self.items), (1,)).item()]      # one rollout
+        """The next minibatch: the next slice of a random stored rollout's shuffled order."""
+        k = torch.randint(len(self.items), (1,)).item()                   # which rollout
+        it = self.items[k]                                                # that rollout
         T, N = it["acts"].shape                                           # its size
-        idx = torch.randint(T * N, (size,), device=it["acts"].device)     # random positions in it
+        if it["cursor"] + size > T * N:                                   # this pass over it is finished
+            it["order"] = torch.randperm(T * N, device=it["acts"].device) # a fresh shuffled order
+            it["cursor"] = 0                                              # start again
+        idx = it["order"][it["cursor"]:it["cursor"] + size]               # the next positions
+        it["cursor"] += size                                              # move along
+        it["budget"] -= size                                              # use up part of its budget
+        self.positions_used += size                                       # count them
+        if it["budget"] <= 0:                                             # fully used
+            self.items.pop(k)                                             # remove it
+            self.used_up += 1                                             # count it
         S2 = it["mask"].shape[-1]                                         # actions per position
         obs = it["obs"][:T].reshape(T * N, *it["obs"].shape[2:])[idx]     # their input planes
         return (obs, it["mask"].reshape(T * N, S2)[idx], it["acts"].reshape(T * N, 1)[idx],   # positions, legal moves, moves played,
@@ -223,7 +267,7 @@ def main():
     print(f"learner on {device} | actors on GPUs {gpus} | {args.games} games x {args.rollout} steps per rollout | "
           f"network {count_parameters(net):,} weights | minibatch {args.minibatch}, replay {args.replay} rollouts", flush=True)   # the setup
 
-    buf = Buffer(args.replay)                                             # the learner's recent rollouts
+    buf = Buffer(args.replay, args.max_lag, args.max_reuse)               # the learner's recent rollouts, with the two limits
     log_file = open(os.path.join(args.out, "log.csv"), "w", newline="")  # one row per log interval
     log = csv.writer(log_file)                                            # comma-separated values
     log.writerow(["update", "seconds", "games", "steps", "games_per_s", "steps_per_s",   # same columns as train.py
@@ -245,17 +289,21 @@ def main():
         # (taking in everything that is waiting would never finish when the actors are fast:
         #  the queue refills while the learner unpacks it, and learning would never start)
         taken = 0                                                         # rollouts taken in this time
-        while (not buf.items or state["optimizer_steps"] % args.take_every == 0) and taken < args.take:   # time to look
+        buf.prune(version.value)                                          # drop rollouts that have become too old
+        while (not buf.items or len(buf.items) < args.replay or state["optimizer_steps"] % args.take_every == 0) and taken < args.take:   # time to look
             try:                                                          # without waiting...
                 item = rollouts.get(timeout=60.0) if not buf.items else rollouts.get_nowait()   # ...unless there is nothing to learn from
             except queue.Empty:                                           # nothing waiting right now
                 break                                                     # carry on learning
             taken += 1                                                    # one more taken in
-            g = buf.add(item, device)                                     # onto the learner's GPU
-            buf.targets(g, args)                                          # its targets, from the actor's values (no extra forward pass)
-            T, N = g["acts"].shape                                        # its size
-            state["steps"] += T * N                                       # moves received
-            state["games"] += int(g["done"].sum())                        # games finished
+            T, N = item["acts"].shape                                     # its size
+            state["steps"] += T * N                                       # moves received (kept or not)
+            state["games"] += int(item["done"].sum())                     # games finished
+            g = buf.add(item, device, version.value)                      # onto the learner's GPU (unless already too old)
+            if g is not None:                                             # it was kept
+                buf.targets(g, args)                                      # its targets, from the actor's values (no extra forward pass)
+        if not buf.items:                                                 # nothing fresh to learn from yet
+            continue                                                      # wait for the actors (the next look blocks)
         if args.lr_decay:                                                 # lower the learning rate over the run
             for group in opt.param_groups:                                # (one group)
                 group["lr"] = args.lr * max(0.1, 1.0 - trained / (args.time_limit * 60))   # linearly to 10%
@@ -294,7 +342,9 @@ def main():
             games_s = (state["games"] - last_games) / dt                  # finished games per second
             trained = now - start - eval_time                             # training seconds so far
             state["seconds"] = trained                                    # keep it in the counters
+            reuse = buf.positions_used / max(state["steps"], 1)           # how many times each received position was used, on average
             print(f"{trained:7.0f} s | {steps_s:6.1f} steps/s | {moves_s:8.0f} moves/s | lag {lag_sum / max(lag_n, 1):5.1f} versions | "
+                  f"reuse {reuse:4.2f} | dropped stale {buf.dropped_stale} | used up {buf.used_up} | "
                   f"policy {float(pl):+.4f} | value {float(vl):.4f} | entropy {float(ent):.3f}", flush=True)   # the line
             log.writerow([state["update"], f"{trained:.2f}", state["games"], state["steps"], f"{games_s:.1f}", f"{moves_s:.1f}",
                           f"{float(pl):.5f}", f"{float(vl):.5f}", f"{float(ent):.4f}", ""])   # and the log row
