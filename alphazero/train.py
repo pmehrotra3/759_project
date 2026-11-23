@@ -54,6 +54,7 @@ def parse_args():
     p.add_argument("--batch", type=int, default=1024, help="positions per gradient step")                  # batch size
     p.add_argument("--train-steps", type=int, default=1, help="gradient steps per move step")             # learning per move
     p.add_argument("--lr", type=float, default=1e-3, help="learning rate")                                 # optimiser step size
+    p.add_argument("--lr-decay", action="store_true", help="lower the learning rate linearly to 10%% by the end of the run (as WarpZero v2 does)")   # same trick as WarpZero
     p.add_argument("--weight-decay", type=float, default=1e-4, help="L2 penalty on the weights")           # as in AlphaZero
     p.add_argument("--channels", type=int, default=64, help="width of the network")                        # same default as WarpZero
     p.add_argument("--blocks", type=int, default=4, help="number of residual blocks")                      # same default as WarpZero
@@ -180,6 +181,10 @@ def main():
             finished += 1                                            # count it
         flops = (search.evaluations - evals_before) * f_pos          # network FLOPs spent searching on this step
 
+        if args.lr_decay and args.time_limit:                        # lower the learning rate as the run goes on
+            done_frac = (time.perf_counter() - run_start) / 60 / args.time_limit   # share of the run done
+            for group in optimizer.param_groups:                     # (one group)
+                group["lr"] = args.lr * max(0.1, 1.0 - done_frac)    # linearly down to 10%
         # ---- 3. LEARN from random positions of finished games ----
         if buffer.count >= args.min_buffer:                          # enough data to start
             net.train()                                              # training mode
