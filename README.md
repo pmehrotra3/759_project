@@ -46,6 +46,24 @@ Jobs: training 125471 (8×8), 125451 (10×10), 125782 (12×12); comparisons 1255
 
 On 12×12 AlphaZero is more efficient early, up to about 4 PFLOPs. Compute counting (`eval/flops.py`): AlphaZero records one forward pass per search simulation plus its learning steps; WarpZero v2 spends 8.325 forward-pass equivalents per self-play move (choosing the move 1, past-copy opponent 0.2, value targets 1.125, two learning passes 6). `rate_checkpoints.py` assumes 4 for WarpZero runs that do not record their compute, so its FLOP column undercounts these runs by 2.08×; the numbers here are corrected. AlphaZero's CPU tree work is not counted. Elo pools: jobs 125529, 125463, 125798.
 
+## Where the gains come from (controlled experiments, 12×12, 1 GPU, 30 minutes each)
+
+Each row changes one thing in WarpZero v2 and is compared with AlphaZero (WarpZero's score: networks only / WarpZero network vs AlphaZero + search / both searching):
+
+| Change | Networks | vs AZ + search | Both search |
+|---|---|---|---|
+| WarpZero v2: 8-step TD(λ = 0.9), each position used twice | 92.6% | 87.0% | 89.7% |
+| (a) each position used **once**, same number of optimizer steps (`--minibatches 128 --epochs 1`) | 93.8% | 76.5% | 90.2% |
+| (b) TD target replaced by a 32-step target **without bootstrapping** (`--rollout 32 --n-step 32 --lam 1.0`) | 59.9% | **37.2%** | 52.2% |
+| (c) WarpZero v2 against AlphaZero **with the same training tricks** (`--lr-decay --train-steps 4`) | 91.5% | 85.8% | 91.5% |
+
+Jobs 128288–128290 (training), 128308–128310 (comparison).
+
+- **TD bootstrapping is the main ingredient.** With everything else equal, replacing the 8-step TD target with a target that only uses the actual results (no bootstrapping from the network's own values) drops the score against AlphaZero with search from 87.0% to 37.2%. Caveat: that run's 32-move rollouts also made 20% fewer optimizer steps (118,784 against 147,968), so part of the drop may come from that.
+- **Using each position twice is a minor help.** Without it WarpZero still beats AlphaZero in every matchup; reuse adds strength only against AlphaZero with search (87.0% against 76.5%).
+- **AlphaZero does not gain from the same tricks.** With learning-rate decay and 4 optimizer steps per self-play step (15,476 updates instead of 5,631, but 2.05M self-play moves instead of 2.95M), it did no better against WarpZero v2 (85.8% against 87.0% vs AZ + search).
+- **Still a training choice:** taking many small update steps instead of one big step per rollout. That is standard for PPO-style actor-critic training rather than something specific to WarpZero, but it is required: with one big step per rollout the original WarpZero lost on the larger boards.
+
 ## Folders
 
 | Folder | What is in it |
