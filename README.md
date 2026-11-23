@@ -24,6 +24,28 @@ Against the **Edax** engine on 8×8 (network only, 100 games per level): the 8×
 
 Jobs: training 125471 (8×8), 125451 (10×10), 125782 (12×12); comparisons 125529, 125463, 125798; Edax ladder 125532; scaled 125447 / 125461. AlphaZero runs 125335, 125379, 125381. Every training setting was run once, with no repeat seeds.
 
+## The proposal's three questions (WarpZero v2 against AlphaZero, 1 GPU, ~30 minutes each)
+
+**1. Is it faster?** Self-play moves and games per second over the whole training run, learning included:
+
+| Board | WarpZero v2 moves/s | AlphaZero moves/s | WarpZero v2 games/s | AlphaZero games/s |
+|---|---|---|---|---|
+| 8×8 | 45,245 | 4,025 (11.2× fewer) | 743 | 66.3 |
+| 10×10 | 18,821 | 2,800 (6.7× fewer) | 194 | 28.8 |
+| 12×12 | 21,441 | 1,722 (12.5× fewer) | 151 | 12.2 |
+
+**2. Does it learn faster?** In one Elo pool per board (all checkpoints of both runs plus a random player at 0, 200 games per pairing), WarpZero v2 is ahead from the first checkpoint and leads by about 300 / 350 / 380 Elo on 8×8 / 10×10 / 12×12 after ~28 minutes (+1,014 vs +717, +1,017 vs +662, +931 vs +548).
+
+**3. Is it more efficient, or just using the GPU better?** At the compute AlphaZero used in its whole run, WarpZero v2 is still stronger:
+
+| Board | AlphaZero total compute | AlphaZero Elo | WarpZero v2 Elo at that compute | WarpZero v2 total compute |
+|---|---|---|---|---|
+| 8×8 | 9.8 PFLOPs | +717 | ≈ +879 | 25.0 PFLOPs |
+| 10×10 | 10.7 PFLOPs | +662 | ≈ +917 | 16.2 PFLOPs |
+| 12×12 | 9.8 PFLOPs | +548 | ≈ +728 | 25.6 PFLOPs |
+
+On 12×12 AlphaZero is more efficient early, up to about 4 PFLOPs. Compute counting (`eval/flops.py`): AlphaZero records one forward pass per search simulation plus its learning steps; WarpZero v2 spends 8.325 forward-pass equivalents per self-play move (choosing the move 1, past-copy opponent 0.2, value targets 1.125, two learning passes 6). `rate_checkpoints.py` assumes 4 for WarpZero runs that do not record their compute, so its FLOP column undercounts these runs by 2.08×; the numbers here are corrected. AlphaZero's CPU tree work is not counted. Elo pools: jobs 125529, 125463, 125798.
+
 ## Folders
 
 | Folder | What is in it |
