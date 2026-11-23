@@ -1,8 +1,8 @@
 # ---------------------------------------------------------------------------
 # train.py
 #
-# WarpZero self-play training: an actor-critic network trained with 3-step TD
-# targets, with NO tree search.
+# WarpZero self-play training: an actor-critic network trained with n-step /
+# TD(lambda) targets and PPO-clipped policy updates, with NO tree search.
 #
 #   Run from the project root, for example:
 #       python tdzero/train.py --games 4096 --updates 600
@@ -17,8 +17,8 @@
 #   2. PLAY   : the actor plays the NEXT rollout: --rollout steps of all the
 #               games, one batched forward pass per step.
 #   3. LEARN  : the learner looks at the rollout from step 1 again (this time
-#               with gradients), builds the 3-step TD targets (targets.py), and
-#               takes one gradient step: the critic is pulled towards the
+#               with gradients), builds the TD targets (targets.py), and
+#               takes --minibatches x --epochs gradient steps: the critic is pulled towards the
 #               targets, the actor is pushed towards actions that turned out
 #               better than the critic expected, and an entropy bonus keeps it
 #               exploring.

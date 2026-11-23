@@ -1,7 +1,8 @@
 # ---------------------------------------------------------------------------
 # targets.py
 #
-# The n-step TD targets the critic learns from (we use n = 3).
+# The n-step and TD(lambda) targets the critic learns from
+# (n = 3 on 8 x 8; n = 8 with lambda = 0.9 on the longer 10 x 10 and 12 x 12 games).
 #
 # THE ONE RULE ABOUT VALUES (most bugs come from this)
 #   A value is always seen by the player TO MOVE in that position:

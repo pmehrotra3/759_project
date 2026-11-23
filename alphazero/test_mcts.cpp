@@ -5,7 +5,7 @@
 //     g++ -O2 -std=c++17 -Wall test_mcts.cpp -o test_mcts && ./test_mcts
 //
 // The checks run in order and stop at the first failure, so fix them one at a
-// time. Each check names the TODO in mcts.cuh it is testing.
+// time. Each check names the functions in mcts.cuh it is testing.
 // ---------------------------------------------------------------------------
 #include <cstdio>
 #include <cstdlib>
@@ -53,7 +53,7 @@ int main() {
     printf("Check 0: the helper rules\n");
     check(popcount64(legal_now(start_board())) == 4, "start position has 4 legal moves");
 
-    printf("Check 1: add_node (TODO 1)\n");
+    printf("Check 1: add_node\n");
     tree_init(tree, start_board(), &rng);
     const Node &root = tree.nodes[0];
     check(tree.count == 1, "tree has exactly one node after tree_init");
@@ -64,12 +64,12 @@ int main() {
         if (root.child[a] != -1 || root.visits[a] != 0 || root.value_sum[a] != 0.0f) clean = false;
     check(clean, "every child is -1 and every count is 0");
 
-    printf("Check 2: expand (TODO 5)\n");
+    printf("Check 2: expand\n");
     float psum = 0;
     for (int a = 0; a < NUM_ACTIONS; a++) psum += root.prior[a];
     check(psum > 0.999f && psum < 1.001f, "root priors sum to 1");
 
-    printf("Check 3: one simulation (TODO 2, 3, 4)\n");
+    printf("Check 3: one simulation (puct_score, select_action, select_leaf)\n");
     run_simulation(tree, &rng);
     check(tree.count == 2, "one simulation adds exactly one node");
     check(root.total_visits == 1, "root has 1 visit after one simulation");
@@ -79,7 +79,7 @@ int main() {
     check(root.child[visited] == 1, "that action's child is the new node");
     check(tree.nodes[1].board.side == 1, "the child position has white to move");
 
-    printf("Check 4: bookkeeping after 200 simulations (TODO 4, 6)\n");
+    printf("Check 4: bookkeeping after 200 simulations (select_leaf, backup)\n");
     for (int s = 1; s < 200; s++) run_simulation(tree, &rng);
     check(tree.count == 201, "200 simulations from the start add 200 nodes");
     check(root.total_visits == 200, "root has 200 visits");
@@ -101,7 +101,7 @@ int main() {
     check(parent_ok, "every child has (visits of the edge into it) - 1 visits");
     check(range_ok, "every value_sum[a] is between -visits[a] and +visits[a]");
 
-    printf("Check 5: the sign of the values (TODO 6)\n");
+    printf("Check 5: the sign of the values (backup)\n");
     // Black to move, one move left (the top-left corner), and it wins the game.
     Board w;
     w.black = 0x0000000ffffffffcULL;   // 34 discs
@@ -112,7 +112,7 @@ int main() {
     check(tree.nodes[0].visits[0] == 20, "all 20 simulations go to the only move");
     check(tree.nodes[0].value_sum[0] == 20.0f, "a winning move has value_sum = +visits (not -visits)");
 
-    printf("Check 6: playing strength (TODO 7, and everything together)\n");
+    printf("Check 6: playing strength (best_action, and everything together)\n");
     int games = 100, sims = 100;
     float points = 0;
     for (int g = 0; g < games; g++) {
