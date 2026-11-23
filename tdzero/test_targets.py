@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # test_targets.py
 #
-# Checks the 3-step TD targets in targets.py, and the fact about the game they
+# Checks the n-step and TD(lambda) targets in targets.py, and the fact about the game they
 # rely on (the player to move switches on every step, also on a pass).
 #   Run from the project root:  python tdzero/test_targets.py
 # Uses the GPU for the game check when there is one, the CPU otherwise.

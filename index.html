@@ -1,0 +1,388 @@
+<!doctype html>
+<!-- WarpZero results page: open it in a browser, or serve the repository with GitHub Pages -->
+<html lang="en">
+<head>
+<!-- Text encoding -->
+<meta charset="utf-8">
+<!-- Fit the page to phone screens -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Browser tab title -->
+<title>WarpZero results</title>
+<!-- One-line summary for link previews -->
+<meta name="description" content="Search-free GPU self-play with TD learning against AlphaZero on 8x8, 10x10 and 12x12 Othello.">
+<!-- Fonts: Space Grotesk for headings, IBM Plex for text and numbers -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+/* Colour and font tokens for the light theme */
+:root {
+  --bg: #f5f7f6; --panel: #ffffff; --fg: #18201c; --muted: #58635e; --line: #d9e1dc; /* page, cards, text, borders */
+  --wz: #1f7a5c; --wz-soft: #e3f1eb; /* WarpZero green and its tinted ground */
+  --az: #b4532a; /* AlphaZero copper */
+  --ref: #8a918d; /* grey for reference marks and multi-GPU runs */
+  --good: #1f7a5c; --bad: #b3392f; /* wins and losses in tables */
+  --display: "Space Grotesk", "Helvetica Neue", Arial, sans-serif; /* heading font */
+  --body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif; /* text font */
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace; /* numbers and code */
+}
+/* Dark theme when the system asks for it (unless the page is forced to light) */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #111614; --panel: #19201d; --fg: #e5ece8; --muted: #9aa6a0; --line: #2b3531; /* dark surfaces and text */
+  --wz: #4fc39a; --wz-soft: #17312a; --az: #e58a5f; --ref: #7c8580; --good: #4fc39a; --bad: #ef7a6e; color-scheme: dark } } /* brighter accents */
+/* Dark theme when the page is forced to dark */
+:root[data-theme="dark"] {
+  --bg: #111614; --panel: #19201d; --fg: #e5ece8; --muted: #9aa6a0; --line: #2b3531; /* dark surfaces and text */
+  --wz: #4fc39a; --wz-soft: #17312a; --az: #e58a5f; --ref: #7c8580; --good: #4fc39a; --bad: #ef7a6e; color-scheme: dark } /* brighter accents */
+/* Page background, text and side gutters */
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15px; line-height: 1.55;
+  padding: 32px max(16px, env(safe-area-inset-right, 0px)) 64px max(16px, env(safe-area-inset-left, 0px)); }
+/* One readable column with space between sections */
+main { max-width: 920px; margin: 0 auto; display: grid; gap: 40px; }
+/* Heading font and balanced line breaks */
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; }
+/* Title size grows with the screen */
+h1 { font-size: clamp(30px, 6vw, 46px); letter-spacing: -0.015em; }
+/* Section headings */
+h2 { font-size: 21px; }
+/* Sub-headings */
+h3 { font-size: 16px; }
+/* Paragraphs keep a comfortable line length */
+p { margin: 0; max-width: 68ch; }
+/* Links use the WarpZero colour */
+a { color: var(--wz); }
+/* Small upper-case line above the title */
+.eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+/* Title block */
+header { display: grid; gap: 12px; }
+/* Introductory paragraph */
+.lede { color: var(--muted); font-size: 16px; }
+/* Authors line */
+.authors { font-size: 14px; color: var(--muted); }
+/* Highlighted verdict box */
+.verdict { background: var(--wz-soft); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: grid; gap: 14px; }
+/* Verdict text in full contrast */
+.verdict p { color: var(--fg); }
+/* Row of headline numbers that wraps on small screens */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+/* One headline number card */
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: grid; gap: 2px; }
+/* The big number */
+.stat b { font-family: var(--display); font-size: 26px; font-variant-numeric: tabular-nums; color: var(--wz); }
+/* The labels around it */
+.stat small { color: var(--muted); font-size: 13px; }
+/* Sections stack their parts with even gaps */
+section { display: grid; gap: 12px; min-width: 0; }
+/* Chart card with a fixed height for the canvas */
+.chart { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; position: relative; height: 300px; }
+/* Shorter charts in the three-panel rows */
+.chart.small { height: 240px; }
+/* Source and method notes under tables and charts */
+.src { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+/* Tables scroll sideways inside their card on narrow screens */
+.tablewrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+/* Table layout with aligned digits */
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+/* Cell padding and row lines */
+th, td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+/* Column headings */
+th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+/* No line under the last row */
+tr:last-child td { border-bottom: 0; }
+/* Winning and losing scores */
+td.win { color: var(--good); font-weight: 600; } td.loss { color: var(--bad); font-weight: 600; }
+/* Long first-column labels may wrap */
+td.wrap { white-space: normal; min-width: 220px; }
+/* Inline code */
+code { font-family: var(--mono); font-size: 13px; }
+/* Numbered recipe list */
+.steps { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: s; }
+/* One recipe step: number on the left, text on the right */
+.steps li { display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: start; }
+/* The circled step number */
+.steps li::before { counter-increment: s; content: counter(s); font-family: var(--mono); font-size: 13px; color: var(--wz);
+  border: 1px solid var(--wz); border-radius: 50%; width: 22px; height: 22px; display: grid; place-items: center; }
+/* Step text block */
+.steps li > div { display: grid; gap: 2px; min-width: 0; }
+/* Step explanation in a quieter colour */
+.steps li span { color: var(--muted); }
+/* Three charts side by side, wrapping on small screens */
+.triple { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+/* Card around the asynchronous design diagram */
+.diagram { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; }
+/* Actors → buffer → learner in one row */
+.flow { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center; gap: 10px; min-width: 640px; }
+/* One box of the diagram */
+.box { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--bg); display: grid; gap: 4px; }
+/* Box title */
+.box b { font-family: var(--display); font-size: 14px; }
+/* Box description */
+.box small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+/* The learner box is outlined in green */
+.box.learner { border-color: var(--wz); }
+/* Arrow labels between boxes */
+.arrow { font-family: var(--mono); color: var(--muted); font-size: 12px; text-align: center; }
+/* The weights-going-back line under the row */
+.back { grid-column: 1 / -1; text-align: center; font-family: var(--mono); font-size: 12px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 8px; }
+/* Command blocks */
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; overflow-x: auto; margin: 0; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; }
+/* Bullet lists */
+ul.plain { margin: 0; padding-left: 18px; display: grid; gap: 6px; max-width: 70ch; }
+/* Page footer */
+footer { border-top: 1px solid var(--line); padding-top: 16px; font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">ECE 759 · UW–Madison · Fall 2026 · Othello self-play on NVIDIA RTX 4000 Ada GPUs</div>
+    <h1>WarpZero</h1>
+    <p class="lede">WarpZero rethinks AlphaZero for massively parallel GPU self-play. It drops tree search from self-play: thousands of Othello games run side by side on the GPU, one batched forward pass picks every game's next move, and an actor-critic learns from multi-step temporal-difference targets. Every number below compares it with an AlphaZero baseline that uses the same network and the same training time.</p>
+    <p class="authors">Pranav Mehrotra · Jeffrey Wang · Snikitha Siddavatam — <a href="https://github.com/pmehrotra3/759_project">code on GitHub</a></p>
+  </header>
+
+  <div class="verdict">
+    <p><b>WarpZero beats AlphaZero on every board size and in every matchup</b> at equal hardware (one GPU, about 30 minutes each): network against network, against AlphaZero searching 32 simulations per move, and with both sides searching. On 8 × 8 it also beats the Edax engine at level 1.</p>
+    <div class="stats">
+      <div class="stat"><small>vs AlphaZero + search, 12 × 12</small><b>87.0%</b><small>WarpZero's score, network only</small></div>
+      <div class="stat"><small>Self-play speed</small><b>6.7–12.5×</b><small>AlphaZero's moves per second</small></div>
+      <div class="stat"><small>Elo lead after 28 min, 12 × 12</small><b>+383</b><small>+931 against +548</small></div>
+      <div class="stat"><small>At AlphaZero's total compute, 12 × 12</small><b>+728</b><small>Elo, against AlphaZero's +548</small></div>
+    </div>
+  </div>
+
+  <section>
+    <h2>Scoreboard at equal hardware</h2>
+    <p>WarpZero's score against AlphaZero (wins plus half the draws). Both agents trained for about 30 minutes on one GPU with the same 4-block residual network; AlphaZero searched 32 simulations per self-play move.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Board</th><th>Game length</th><th>TD target</th><th>Networks only</th><th>vs AlphaZero + search</th><th>Both searching</th></tr></thead>
+      <tbody>
+        <tr><td>8 × 8</td><td>≈ 60 moves</td><td>3-step</td><td class="win">83.0%</td><td class="win">59.0%</td><td class="win">82.5%</td></tr>
+        <tr><td>10 × 10</td><td>≈ 96 moves</td><td>8-step, λ = 0.9</td><td class="win">94.2%</td><td class="win">81.2%</td><td class="win">88.7%</td></tr>
+        <tr><td>12 × 12</td><td>≈ 140 moves</td><td>8-step, λ = 0.9</td><td class="win">92.6%</td><td class="win">87.0%</td><td class="win">89.7%</td></tr>
+      </tbody>
+    </table></div>
+    <div class="src">1,000 games network-only, 200 with search, 6 random opening moves, colours alternating. Against Edax on 8 × 8 (network only, 100 games per level): 83–2–15 at level 0, 54–1–45 at level 1, 14–3–83 at level 2, a ladder score of 2.15.</div>
+  </section>
+
+  <section>
+    <h2>The three questions from the proposal</h2>
+
+    <h3>1. Is it faster? Moves and games per second</h3>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Board</th><th>WarpZero moves/s</th><th>AlphaZero moves/s</th><th>Ratio</th><th>WarpZero games/s</th><th>AlphaZero games/s</th></tr></thead>
+      <tbody>
+        <tr><td>8 × 8</td><td>45,245</td><td>4,025</td><td class="win">11.2×</td><td>743</td><td>66.3</td></tr>
+        <tr><td>10 × 10</td><td>18,821</td><td>2,800</td><td class="win">6.7×</td><td>194</td><td>28.8</td></tr>
+        <tr><td>12 × 12</td><td>21,441</td><td>1,722</td><td class="win">12.5×</td><td>151</td><td>12.2</td></tr>
+      </tbody>
+    </table></div>
+    <div class="src">Averages over each whole 30-minute training run, learning included. The 10 × 10 run used 16 minibatches per rollout, against 64 on 12 × 12, so it plays fewer moves per second. The asynchronous version reaches 259,000–299,000 moves/s on 4 GPUs.</div>
+
+    <h3>2. Does it learn faster? Elo over training time</h3>
+    <p>Every checkpoint of both runs, plus a random player fixed at 0, played every other one (200 games per pairing, network only), giving one Elo scale per board size. WarpZero is ahead from the first checkpoint and the gap widens: after about 28 minutes it leads by roughly 300 Elo on 8 × 8, 350 on 10 × 10 and 380 on 12 × 12.</p>
+    <div class="triple">
+      <div class="chart small"><canvas id="t8" aria-label="Elo over training time, 8 by 8"></canvas></div>
+      <div class="chart small"><canvas id="t10" aria-label="Elo over training time, 10 by 10"></canvas></div>
+      <div class="chart small"><canvas id="t12" aria-label="Elo over training time, 12 by 12"></canvas></div>
+    </div>
+
+    <h3>3. Is it more efficient, or just using the GPU better? Elo per FLOP</h3>
+    <p>The same ratings against the network arithmetic each run spent. WarpZero spends far more compute per minute, so this question separates learning efficiency from GPU speed. At the compute AlphaZero used in its whole run, WarpZero is ahead on every board. On 12 × 12 AlphaZero is more efficient early on, up to about 4 PFLOPs, and WarpZero passes it after that.</p>
+    <div class="triple">
+      <div class="chart small"><canvas id="f8" aria-label="Elo against training compute, 8 by 8"></canvas></div>
+      <div class="chart small"><canvas id="f10" aria-label="Elo against training compute, 10 by 10"></canvas></div>
+      <div class="chart small"><canvas id="f12" aria-label="Elo against training compute, 12 by 12"></canvas></div>
+    </div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Board</th><th>AlphaZero's total compute</th><th>AlphaZero Elo</th><th>WarpZero Elo at that compute</th><th>WarpZero's total compute</th></tr></thead>
+      <tbody>
+        <tr><td>8 × 8</td><td>9.8 PFLOPs</td><td>+717</td><td class="win">≈ +879</td><td>25.0 PFLOPs</td></tr>
+        <tr><td>10 × 10</td><td>10.7 PFLOPs</td><td>+662</td><td class="win">≈ +917</td><td>16.2 PFLOPs</td></tr>
+        <tr><td>12 × 12</td><td>9.8 PFLOPs</td><td>+548</td><td class="win">≈ +728</td><td>25.6 PFLOPs</td></tr>
+      </tbody>
+    </table></div>
+    <div class="src">FLOPs count convolutions and fully connected layers (2 per multiply-add; a backward pass counts as 2 forward passes). AlphaZero: one forward pass per search simulation plus its learning steps. WarpZero per self-play move: 1 forward pass to choose the move, 0.2 for the past-copy opponent, 1.125 for the value targets and 6 for the two learning passes, 8.325 in total. AlphaZero's CPU tree work is not counted, which favours AlphaZero.</div>
+  </section>
+
+  <section>
+    <h2>Where the gains come from</h2>
+    <p>Controlled experiments on 12 × 12 change one thing at a time (one GPU, 30 minutes each). The TD target turns out to be the main ingredient: make the value target look much further ahead, so it rarely bootstraps, and WarpZero loses to AlphaZero with search. The training tricks matter much less, and giving them to AlphaZero does not help it.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Change</th><th>Networks</th><th>vs AlphaZero + search</th><th>Both searching</th></tr></thead>
+      <tbody>
+        <tr><td class="wrap">WarpZero: 8-step TD(λ = 0.9) target, each position used in two passes</td><td class="win">92.6%</td><td class="win">87.0%</td><td class="win">89.7%</td></tr>
+        <tr><td class="wrap">each position used once, same number of optimizer steps</td><td class="win">93.8%</td><td class="win">76.5%</td><td class="win">90.2%</td></tr>
+        <tr><td class="wrap">32-step target with λ = 1 (bootstraps only at the end of each 32-move rollout)</td><td class="win">59.9%</td><td class="loss">37.2%</td><td class="win">52.2%</td></tr>
+        <tr><td class="wrap">AlphaZero given the same training tricks</td><td class="win">91.5%</td><td class="win">85.8%</td><td class="win">91.5%</td></tr>
+      </tbody>
+    </table></div>
+    <div class="src">WarpZero's score. The 32-step run's longer rollouts also gave it 20% fewer optimizer steps. AlphaZero's tricks: learning-rate decay and 4 optimizer steps per self-play step.</div>
+    <ul class="plain">
+      <li><b>The TD target:</b> going from the 8-step TD(λ) target to a 32-step target drops the score against AlphaZero with search from 87.0% to 37.2%. Earlier sweeps agree that the horizon matters: 1-step TD was the weakest setting on 8 × 8, and a 16-step target was weaker than 8 steps on 12 × 12 (though it also got far fewer updates).</li>
+      <li><b>Reusing data:</b> a minor help. Without it WarpZero still wins every matchup; reuse adds strength only against AlphaZero with search (87.0% against 76.5%).</li>
+      <li><b>AlphaZero with the same tricks:</b> its score against WarpZero moved from 13.0% to 14.2% with search, which is within noise.</li>
+      <li><b>One training choice is required:</b> many small PPO-style minibatch steps per rollout instead of one large step. This is standard actor-critic practice, but the first WarpZero, which took one large step, lost on the larger boards.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>The training recipe</h2>
+    <ol class="steps">
+      <li><div><b>Search-free self-play on the GPU</b><span>4,096 games per GPU in a CUDA environment with one thread per game. Its kernels write the legal-move masks and input planes straight into PyTorch tensors. The actor samples every game's move in one batched forward pass.</span></div></li>
+      <li><div><b>Lookahead matched to game length</b><span>The value target looks 3 moves ahead on 8 × 8, and 8 moves ahead with TD(λ), λ = 0.9, on the longer boards, so the game result reaches early positions quickly. <code>--n-step 8 --lam 0.9</code></span></div></li>
+      <li><div><b>Many small PPO updates</b><span>Each 32,768-position rollout is split into 16–64 clipped minibatch steps over 2 passes. In 30-minute runs, strength follows the number of updates. <code>--minibatches 64 --epochs 2 --lr 3e-4</code></span></div></li>
+      <li><div><b>Stability</b><span>The learning rate decays to 10% by the end, and 20% of games are played against frozen past copies. Together they stop mid-run collapses. <code>--lr-decay --past-frac 0.2</code></span></div></li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>How the hardest matchup was won</h2>
+    <p>12 × 12 against AlphaZero with search, which the first WarpZero lost. Each bar is one 30-minute run.</p>
+    <div class="chart"><canvas id="progress" aria-label="Score against AlphaZero with search on 12 by 12, by version"></canvas></div>
+    <div class="src">Grey bar: 2 GPUs. All others: 1 GPU.</div>
+  </section>
+
+  <section>
+    <h2>Asynchronous variant</h2>
+    <p>Self-play is the fast part, so it should never wait for learning. Actors run in separate processes and queue every finished rollout with each move's probability and each position's value. The learner trains continuously on the freshest rollouts and publishes its weights every 16 steps. All weight traffic goes through CPU memory, because direct GPU-to-GPU copies on Euler returned wrong data.</p>
+    <div class="diagram">
+      <div class="flow">
+        <div class="box"><b>Actors (1–3 GPUs)</b><small>4,096 games each, one batched forward pass per move; record move probabilities and position values</small></div>
+        <div class="arrow">rollouts →<br>queue</div>
+        <div class="box"><b>Buffer</b><small>4 most recent rollouts; drops any played more than 4 weight versions ago; each read in shuffled order</small></div>
+        <div class="arrow">minibatches →<br>512 positions</div>
+        <div class="box learner"><b>Learner (1 GPU)</b><small>continuous PPO steps; targets from the actors' values; the ratio corrects for weight lag</small></div>
+        <div class="back">← new weights every 16 steps, through shared CPU memory</div>
+      </div>
+    </div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>12 × 12, 30 minutes</th><th>Updates/s</th><th>Self-play moves/s</th><th>Avg data age</th><th>Networks</th><th>vs AZ + search</th><th>Both searching</th></tr></thead>
+      <tbody>
+        <tr><td>asynchronous, 1 GPU</td><td>42.0</td><td>45,815</td><td>3.2 versions</td><td class="win">86.0%</td><td class="win">69.5%</td><td class="win">88.5%</td></tr>
+        <tr><td>asynchronous, 2 GPUs</td><td>97.6</td><td>88,442</td><td>3.3 versions</td><td class="win">94.2%</td><td class="win">86.5%</td><td class="win">94.0%</td></tr>
+        <tr><td>asynchronous, 4 GPUs</td><td>96.1</td><td>258,823</td><td>3.6 versions</td><td class="win">92.8%</td><td class="win">84.5%</td><td class="win">88.7%</td></tr>
+        <tr><td>synchronous, 64 minibatches, 1 GPU</td><td>65.8</td><td>16,859</td><td>1 version</td><td class="win">92.6%</td><td class="win">87.0%</td><td class="win">89.7%</td></tr>
+      </tbody>
+    </table></div>
+    <div class="src">All asynchronous runs use the staleness limit (--max-lag 4). Synchronous speeds from a 6-minute measurement.</div>
+    <p>With the learner on its own GPU, the asynchronous version matches the best synchronous result against AlphaZero with search and gives the best both-searching score of any run. With more actors the learner becomes the limit: it takes in about 50,000 positions per second, so with three actors 81% of the self-play goes unused.</p>
+  </section>
+
+  <section>
+    <h2>Update rate and strength</h2>
+    <p>Across the synchronous 12 × 12 runs, more optimizer updates per second generally meant a higher score against AlphaZero with search. The 32-minibatch run is the exception, and each point is a single run.</p>
+    <div class="chart"><canvas id="rate" aria-label="Optimizer updates per second against score versus AlphaZero with search"></canvas></div>
+  </section>
+
+  <section>
+    <h2>What did not help in 30-minute runs</h2>
+    <ul class="plain">
+      <li>A one-ply "all children" policy teacher (Muesli-style): helped on its own, but cost a third of the updates and hurt when added to the best recipe.</li>
+      <li>KataGo-style global pooling with ownership and margin heads, and an HL-Gauss classification value head: both slowed training and lost badly.</li>
+      <li>Choosing moves by one-ply value lookahead at play time: weaker than playing the policy directly (63.2% against 74.0%).</li>
+      <li>CUDA graphs (0.99×) and stream overlap (1.04×): a training step already keeps the GPU busy. 16-bit maths gave 1.88×.</li>
+      <li>Averaging gradients across GPUs at every step: no faster than one GPU. Averaging weights once per update (local SGD) scales 2.63× on 4 GPUs.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Reproduce</h2>
+    <pre># on a Slurm cluster with CUDA and PyTorch, from the repository root
+sbatch interface/run_tests.sh                       # every engine, bridge and network test
+
+# WarpZero, 12 x 12 (scoreboard setting)
+sbatch tdzero/run_train.sh --board-size 12 --minibatches 64 --epochs 2 --lr 3e-4 \
+    --n-step 8 --lam 0.9 --lr-decay --past-frac 0.2 --updates 100000 --time-limit 30
+
+# AlphaZero, 12 x 12 (512 games, 32 simulations)
+sbatch alphazero/run_train.sh --board-size 12
+
+# asynchronous WarpZero, learner on one GPU and an actor on another
+sbatch tdzero/run_async_train.sh
+
+# compare two runs: shared Elo pool + three head-to-head matches
+sbatch eval/run_compare.sh results/&lt;warpzero run&gt; results/&lt;alphazero run&gt;</pre>
+    <div class="src">Each setting was trained once; differences of a few points between variants are within run-to-run noise.</div>
+  </section>
+
+  <footer>WarpZero · ECE 759 final project · MIT licence · all measurements on the Euler cluster, UW–Madison</footer>
+</main>
+
+<!-- Chart.js draws the charts -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+// Score against AlphaZero with search on 12 x 12, in the order the changes were made: [label, score, uses more than one GPU]
+const PROGRESS = [
+  ["first WarpZero + small steps (3-step)", 18.5, false], // many small steps, 3-step target
+  ["+ 8-step TD(λ = 0.9)", 74.0, false],                    // longer lookahead
+  ["+ stability", 78.2, false],                             // lr decay and past copies
+  ["+ 64 minibatches", 87.0, false],                        // more, smaller updates
+  ["asynchronous + staleness limit", 86.5, true]            // learner and actor on separate GPUs
+];
+// Elo curves from the shared pools, per board: [minutes, PFLOPs, Elo] for WarpZero (wz) and AlphaZero (az)
+const CURVES = {"b8": {"wz": [[0, 0, 0], [1.21, 1.036, 555], [4.84, 4.142, 756], [7.25, 6.223, 819], [10.88, 9.324, 873], [13.29, 11.405, 901], [16.9, 14.527, 938], [19.31, 16.588, 953], [22.93, 19.709, 987], [25.35, 21.853, 1001], [28.97, 24.975, 1014]], "az": [[0, 0, 0], [1.0, 0.406, 315], [4.0, 1.4, 508], [7.01, 2.48, 574], [10.02, 3.7, 643], [13.02, 4.92, 648], [16.02, 6.16, 682], [19.02, 7.4, 712], [22.03, 8.19, 715], [25.03, 9.2, 730], [27.3, 9.77, 717]]}, "b10": {"wz": [[0, 0, 0], [2.91, 1.621, 398], [5.81, 3.247, 601], [8.71, 4.87, 705], [11.61, 6.493, 775], [14.51, 8.096, 838], [17.41, 9.719, 912], [20.32, 11.343, 921], [23.22, 12.966, 978], [26.12, 14.59, 1007], [29.02, 16.213, 1017]], "az": [[0, 0, 0], [1.0, 0.343, 144], [4.01, 1.34, 357], [7.01, 2.5, 449], [10.02, 3.7, 514], [13.02, 4.9, 530], [16.02, 6.1, 556], [19.03, 7.31, 609], [22.03, 8.51, 638], [25.04, 9.7, 652], [27.61, 10.7, 662]]}, "b12": {"wz": [[0, 0, 0], [2.54, 2.331, 311], [5.1, 4.662, 536], [7.64, 7.014, 605], [10.18, 9.345, 721], [12.72, 11.676, 754], [17.8, 16.338, 837], [20.34, 18.669, 837], [22.95, 21.021, 860], [25.49, 23.31, 905], [28.02, 25.599, 931]], "az": [[0, 0, 0], [1.0, 0.333, 17], [4.01, 1.38, 194], [7.01, 2.21, 373], [10.03, 3.28, 409], [13.03, 4.34, 428], [17.05, 5.76, 454], [20.06, 6.83, 496], [23.07, 7.88, 502], [26.07, 8.94, 537], [28.59, 9.82, 548]]}};
+// Synchronous 12 x 12 runs: [optimizer updates per second, score vs AlphaZero + search, label]
+const RATE = [[13.4, 78.2, "16 minibatches"], [30.9, 69.0, "32 minibatches"], [38.7, 81.0, "4 GPUs, games split"], [65.8, 87.0, "64 minibatches"]];
+// Every chart drawn so far, so they can be redrawn when the theme changes
+const charts = [];
+// Read a colour or font token from the page's CSS
+function tok(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+// Draw (or redraw) every chart in the current theme's colours
+function draw() {
+  // Remove the old charts before drawing new ones
+  charts.forEach(c => c.destroy()); charts.length = 0;
+  // Current theme colours
+  const fg = tok("--fg"), muted = tok("--muted"), grid = tok("--line"), wz = tok("--wz"), az = tok("--az"), ref = tok("--ref");
+  // Default text colour, font and grid colour for every chart
+  Chart.defaults.color = muted; Chart.defaults.font.family = tok("--body"); Chart.defaults.borderColor = grid;
+  // Options every chart shares: fill its card, no animation
+  const base = { responsive: true, maintainAspectRatio: false, animation: false };
+  // Horizontal bars: how each change moved the hardest matchup
+  charts.push(new Chart(document.getElementById("progress"), { type: "bar",
+    // One bar per version, grey when it used more than one GPU, plus a dashed line at 50%
+    data: { labels: PROGRESS.map(p => p[0]), datasets: [{ data: PROGRESS.map(p => p[1]), backgroundColor: PROGRESS.map(p => p[2] ? ref : wz) },
+      { type: "line", data: PROGRESS.map(() => 50), borderColor: muted, borderDash: [4, 4], pointRadius: 0, borderWidth: 1, label: "even (50%)" }] },
+    // Bars run sideways; tooltips name the score
+    options: Object.assign({}, base, { indexAxis: "y",
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => c.datasetIndex ? "50% = even" : `${c.raw}% vs AlphaZero + search` } } },
+      // 0-100% scale on the score axis
+      scales: { x: { min: 0, max: 100, title: { display: true, text: "WarpZero's score vs AlphaZero + search (%)", color: muted }, grid: { color: grid } },
+                y: { grid: { display: false }, ticks: { color: fg } } } }) }));
+  // Elo curves: three boards, each against time (t) and against compute (f)
+  [["8", "b8", "8 × 8"], ["10", "b10", "10 × 10"], ["12", "b12", "12 × 12"]].forEach(([id, key, name]) => {
+    // Column 0 is minutes, column 1 is PFLOPs
+    [["t", 0, "training time (minutes)"], ["f", 1, "training compute (PFLOPs)"]].forEach(([pre, col, xlabel]) => {
+      // Turn one run's rows into chart points
+      const pts = k => CURVES[key][k].map(r => ({ x: r[col], y: r[2] }));
+      // One line chart with both agents
+      charts.push(new Chart(document.getElementById(pre + id), { type: "line",
+        // WarpZero in green, AlphaZero in copper
+        data: { datasets: [
+          { label: "WarpZero", data: pts("wz"), borderColor: wz, backgroundColor: wz, pointRadius: 2, borderWidth: 2 },
+          { label: "AlphaZero", data: pts("az"), borderColor: az, backgroundColor: az, pointRadius: 2, borderWidth: 2 } ] },
+        // Legend, board name as the title
+        options: Object.assign({}, base, { plugins: { legend: { labels: { color: fg, boxWidth: 10 } }, title: { display: true, text: name, color: fg } },
+          // Numeric x axis; the same Elo range on every panel
+          scales: { x: { type: "linear", min: 0, title: { display: true, text: xlabel, color: muted }, grid: { color: grid } },
+                    y: { min: 0, max: 1100, title: { display: true, text: "Elo above random", color: muted }, grid: { color: grid } } } }) }));
+    });
+  });
+  // Scatter: optimizer updates per second against score
+  charts.push(new Chart(document.getElementById("rate"), { type: "scatter",
+    // One point per synchronous run
+    data: { datasets: [{ data: RATE.map(([x, y]) => ({ x, y })), backgroundColor: wz, borderColor: wz, pointRadius: 6 }] },
+    // Tooltip names the setting
+    options: Object.assign({}, base, { plugins: { legend: { display: false },
+      tooltip: { callbacks: { label: c => `${RATE[c.dataIndex][2]}: ${c.raw.x} updates/s → ${c.raw.y}%` } } },
+      // Axis ranges that fit every point
+      scales: { x: { min: 0, max: 75, title: { display: true, text: "optimizer updates per second", color: muted }, grid: { color: grid } },
+                y: { min: 60, max: 95, title: { display: true, text: "score vs AlphaZero + search (%)", color: muted }, grid: { color: grid } } } }) }));
+}
+// Draw once when the page loads
+draw();
+// Redraw when the system switches between light and dark
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+// Redraw when the page's own theme attribute changes
+new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+</script>
+</body>
+</html>
