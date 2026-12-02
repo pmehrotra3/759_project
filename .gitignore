@@ -2,7 +2,7 @@
 proposal-template*.docx
 # Finder's hidden folder-settings file on macOS
 .DS_Store
-# Local settings folder of the Claude Code editor assistant
+# Local editor settings and private notes (kept on disk, not in git)
 .claude/
 # Job outputs copied back from Euler: one folder per run (kept on disk, not in git)
 runs/
