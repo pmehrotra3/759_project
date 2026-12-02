@@ -14,7 +14,8 @@
 #SBATCH --cpus-per-task=8
 # Stop the job if it runs longer than 40 minutes
 #SBATCH --time=00:40:00
-# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+# Write everything the job prints into runs/, named with the job number
+# (moved into the job folder at the end)
 #SBATCH --output=runs/strong_%j.out
 
 # Stop at the first command that fails, also inside a pipe
@@ -35,11 +36,13 @@ trap 'mv -f "runs/strong_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 make -C interface libothello_env.so
 # 1, 2 and 4 GPUs, always 4,096 games in total, 8 minutes each
 for G in 1 2 4; do
-    "$PY" -u tdzero/train.py --board-size 12 --minibatches 16 --epochs 2 --lr 3e-4 --n-step 8 --lam 0.9 \
-        --lr-decay --past-frac 0.2 --amp --graph --overlap --gpus $G --sync update --games $((4096 / G)) \
+    "$PY" -u tdzero/train.py --board-size 12 --minibatches 16 --epochs 2 --lr 3e-4 \
+        --n-step 8 --lam 0.9 --lr-decay --past-frac 0.2 --amp --graph --overlap \
+        --gpus $G --sync update --games $((4096 / G)) \
         --updates 100000 --time-limit 8 --eval-every 0 --out "$RUN/g$G" \
         | grep -E "average speed|optimizer steps:|Error|error" | sed "s/^/$G GPU: /"
 done
 # Draw the graphs of this job into its folder (a failure here must not fail the job)
 "$PY" eval/report.py "$RUN" || echo "report failed"
+# Reached only if no run crashed
 echo "STRONG SCALING DONE"

@@ -72,10 +72,12 @@ def elo_figure(column, xlabel, filename):
     fig, axes = plt.subplots(1, 3, figsize=(11, 3.4), sharey=True)
     # One panel per board size
     for ax, (board, runs) in zip(axes, CURVES.items()):
-        # WarpZero's curve
-        ax.plot([p[column] for p in runs["wz"]], [p[2] for p in runs["wz"]], "-o", ms=3, color=WZ, label="WarpZero")
-        # AlphaZero's curve
-        ax.plot([p[column] for p in runs["az"]], [p[2] for p in runs["az"]], "-o", ms=3, color=AZ, label="AlphaZero")
+        # WarpZero's curve: the chosen x column against Elo, a dot per checkpoint
+        ax.plot([p[column] for p in runs["wz"]], [p[2] for p in runs["wz"]],
+                "-o", ms=3, color=WZ, label="WarpZero")
+        # AlphaZero's curve, the same way
+        ax.plot([p[column] for p in runs["az"]], [p[2] for p in runs["az"]],
+                "-o", ms=3, color=AZ, label="AlphaZero")
         # Board size as the panel title
         ax.set_title(board)
         # Label the horizontal axis
@@ -117,7 +119,8 @@ ax.bar([i + 0.2 for i in x], az_rate, 0.4, color=AZ, label="AlphaZero (32 simula
 # Write the speed-up ratio above each pair
 for i in x:
     # Ratio label above the WarpZero bar
-    ax.text(i - 0.2, wz_rate[i] * 1.02, f"{wz_rate[i] / az_rate[i]:.1f}×", ha="center", va="bottom", fontsize=9)
+    ax.text(i - 0.2, wz_rate[i] * 1.02, f"{wz_rate[i] / az_rate[i]:.1f}×",
+            ha="center", va="bottom", fontsize=9)
 # Board names under the bars
 ax.set_xticks(list(x), boards)
 # Label the vertical axis
@@ -132,9 +135,8 @@ fig.savefig(os.path.join(OUT, "throughput.png"), dpi=160)
 plt.close(fig)
 
 # Figure 4: the attribution experiments on 12x12 (score against AlphaZero with 32-simulation search)
-# One label per experiment
+# One label per experiment; the last one is the ablation that removes bootstrapping
 labels = ["WarpZero (8-step TD, λ = 0.9)", "each position used once", "AlphaZero given the same tricks",
-          # The ablation that removes bootstrapping
           "no bootstrapping (32-step real return)"]
 # WarpZero's score in each experiment (jobs 125798, 128308, 128310, 128309)
 scores = [87.0, 76.5, 85.8, 37.2]

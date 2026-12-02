@@ -153,7 +153,9 @@ def training_charts(runs):
                 lines.append({"label": label, "data": data})   # add the line
 
         if lines:                               # at least one run has it
-            charts.append({"kind": "line", "title": title, "x": "training time (minutes)", "y": y_label, "lines": lines})
+            # One line chart against training time, with every run's line
+            charts.append({"kind": "line", "title": title, "x": "training time (minutes)",
+                           "y": y_label, "lines": lines})
 
     return charts                               # the training charts
 
@@ -175,7 +177,9 @@ def elo_charts(tables):
             lines.append({"label": label, "data": data})   # add the line
 
         if lines:                               # there is something to draw
-            charts.append({"kind": "line", "title": title, "x": x_label, "y": "Elo above random", "lines": lines, "dots": True})
+            # One line chart with a dot per checkpoint
+            charts.append({"kind": "line", "title": title, "x": x_label, "y": "Elo above random",
+                           "lines": lines, "dots": True})
 
     return charts                               # the Elo charts
 
@@ -191,7 +195,9 @@ def head_to_head_chart(folder):
     labels = [row["label"] for row in rows]     # the match names
     scores = [float(row["score"]) * 100 for row in rows]   # A's score in percent
 
-    return [{"kind": "bars", "title": "Head-to-head: A's score (%)", "x": "score (%)", "labels": labels, "values": scores}]
+    # One bar chart, a bar per match
+    return [{"kind": "bars", "title": "Head-to-head: A's score (%)", "x": "score (%)",
+             "labels": labels, "values": scores}]
 
 
 def ladder_chart(folder):
@@ -212,7 +218,9 @@ def ladder_chart(folder):
     for run, data in by_run.items():            # every run
         lines.append({"label": run, "data": sorted(data, key=lambda p: p["x"])})   # points in time order
 
-    return [{"kind": "line", "title": "Edax ladder score", "x": "training time (minutes)", "y": "levels beaten", "lines": lines, "dots": True}]
+    # One line chart with a dot per checkpoint
+    return [{"kind": "line", "title": "Edax ladder score", "x": "training time (minutes)",
+             "y": "levels beaten", "lines": lines, "dots": True}]
 
 
 # The page: colour tokens for light and dark, a grid of chart cards, and a script that draws them.
@@ -322,6 +330,7 @@ def main():
     charts += ladder_chart(folder)              # from the Edax ladder
 
     if not charts:                              # nothing found at all
+        # Stop with a clear message
         raise SystemExit(f"nothing to draw in {folder}: no log.csv, elo.csv, head_to_head.csv or ladder.csv")
 
     title = args.title or os.path.basename(folder)   # the page title

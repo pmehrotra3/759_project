@@ -45,7 +45,7 @@ struct TreeN {
 // The route one simulation took from the root: at node[i] it took action[i].
 struct PathN {
     int depth;                            // how many steps are stored
-    int node[MAX_NODES_N];                // the node at each step (a path never has more steps than the tree has nodes)
+    int node[MAX_NODES_N];                // the node at each step (a path never has more steps than nodes)
     int action[MAX_NODES_N];              // the action taken from it
 };
 
@@ -56,15 +56,33 @@ HD int add_node_n(TreeN<S> &tree, const uint8_t *cells, int side) {
     tree.count++;                                         // and that slot is now in use
     NodeN<S> &n = tree.nodes[idx];                        // write straight into the array
     uint8_t me = (uint8_t)(side + 1);                     // colour of the player to move
-    for (int sq = 0; sq < S * S; sq++) n.cells[sq] = cells[sq];   // the position
+
+    for (int sq = 0; sq < S * S; sq++) {                  // every square
+        n.cells[sq] = cells[sq];                          // copy the position
+    }
     n.side = side;                                        // who is to move
+
     n.num_legal = 0;                                      // count the legal squares
     for (int sq = 0; sq < S * S; sq++) {                  // every square
-        n.legal[sq] = is_legal<S>(cells, sq, me) ? 1 : 0; // can the mover play here?
+        if (is_legal<S>(cells, sq, me)) {                 // the mover may play here
+            n.legal[sq] = 1;                              // mark it legal
+        } else {                                          // the mover may not
+            n.legal[sq] = 0;                              // mark it illegal
+        }
         n.num_legal += n.legal[sq];                       // count it
     }
-    n.terminal = (n.num_legal == 0 && !has_legal<S>(cells, 3 - me)) ? 1 : 0;   // nobody can move: game over
-    n.terminal_value = n.terminal ? result_for<S>(cells, me) : 0.0f;          // the known result, if over
+
+    if (n.num_legal == 0 && !has_legal<S>(cells, 3 - me)) {   // nobody can move
+        n.terminal = 1;                                   // game over
+    } else {                                              // somebody can still move
+        n.terminal = 0;                                   // the game goes on
+    }
+    if (n.terminal) {                                     // a finished game...
+        n.terminal_value = result_for<S>(cells, me);      // ...has a known result
+    } else {                                              // a game still going...
+        n.terminal_value = 0.0f;                          // ...has none yet
+    }
+
     n.total_visits = 0;                                   // no simulation has passed through yet
     for (int a = 0; a < NodeN<S>::A; a++) {               // every action
         n.child[a] = -1;                                  // not in the tree yet
@@ -72,28 +90,45 @@ HD int add_node_n(TreeN<S> &tree, const uint8_t *cells, int side) {
         n.value_sum[a] = 0.0f;                            // no results
         n.prior[a] = 0.0f;                                // no prior until the node is expanded
     }
+
     return idx;                                           // the new node's index
 }
 
 // PUCT score of action a: average result so far + exploration bonus. (Same as puct_score.)
 template <int S>
 HD float puct_score_n(const NodeN<S> &n, int a) {
-    float q = (n.visits[a] != 0) ? n.value_sum[a] / (float)n.visits[a] : 0.0f;   // average result (0 if never tried)
-    float u = C_PUCT_N * n.prior[a] * sqrtf((float)n.total_visits + 1.0f) / (1.0f + (float)n.visits[a]);   // exploration bonus
+    float q = 0.0f;                                       // average result so far (0 if never tried)
+    if (n.visits[a] != 0) {                               // tried at least once
+        q = n.value_sum[a] / (float)n.visits[a];          // the average
+    }
+
+    // exploration bonus: big for actions the network likes, shrinking as they get tried
+    float u = C_PUCT_N * n.prior[a] * sqrtf((float)n.total_visits + 1.0f)
+              / (1.0f + (float)n.visits[a]);
+
     return q + u;                                         // the score
 }
 
 // The legal action with the highest score; pass when there is no legal square. (Same as select_action.)
 template <int S>
 HD int select_action_n(const NodeN<S> &n) {
-    if (n.num_legal == 0) return S * S;                   // no legal square: the only action is to pass
+    if (n.num_legal == 0) {                               // no legal square
+        return S * S;                                     // the only action is to pass
+    }
+
     float best = -1e30f;                                  // best score so far
     int idx = -1;                                         // its action
     for (int sq = 0; sq < S * S; sq++) {                  // every square, lowest first
-        if (!n.legal[sq]) continue;                       // only legal ones
+        if (!n.legal[sq]) {                               // an illegal square
+            continue;                                     // is skipped
+        }
         float score = puct_score_n<S>(n, sq);             // how promising it looks
-        if (score > best) { best = score; idx = sq; }     // strictly better (a tie keeps the first)
+        if (score > best) {                               // strictly better (a tie keeps the first)
+            best = score;                                 // remember the score
+            idx = sq;                                     // and the action
+        }
     }
+
     return idx;                                           // the best action
 }
 
@@ -102,6 +137,7 @@ template <int S>
 HD int select_leaf_n(TreeN<S> &tree, PathN &path) {
     path.depth = 0;                                       // the path starts empty
     int cur = 0;                                          // start at the root
+
     while (!tree.nodes[cur].terminal) {                   // until we reach a finished game
         int a = select_action_n<S>(tree.nodes[cur]);      // the most promising action here
         path.node[path.depth] = cur;                      // remember the node...
@@ -110,14 +146,19 @@ HD int select_leaf_n(TreeN<S> &tree, PathN &path) {
         if (tree.nodes[cur].child[a] == -1) {             // stepping off the tree
             uint8_t next[S * S];                          // the position after action a
             const NodeN<S> &n = tree.nodes[cur];          // the node we are leaving
-            for (int sq = 0; sq < S * S; sq++) next[sq] = n.cells[sq];   // copy its board
-            if (a != S * S) play_cell<S>(next, a, (uint8_t)(n.side + 1));   // play the move (a pass changes nothing)
+            for (int sq = 0; sq < S * S; sq++) {          // every square
+                next[sq] = n.cells[sq];                   // copy its board
+            }
+            if (a != S * S) {                             // a real move (a pass changes nothing)
+                play_cell<S>(next, a, (uint8_t)(n.side + 1));   // play it
+            }
             int child = add_node_n<S>(tree, next, n.side ^ 1);   // add the new position; the other player is to move
             tree.nodes[cur].child[a] = child;             // link it
             return child;                                 // it is the leaf
         }
         cur = tree.nodes[cur].child[a];                   // already in the tree: move down into it
     }
+
     return cur;                                           // a finished game: the leaf
 }
 
@@ -126,13 +167,27 @@ template <int S>
 HD void expand_n(TreeN<S> &tree, int leaf, const float *priors) {
     NodeN<S> &n = tree.nodes[leaf];                       // the node that was just evaluated
     float total = 0.0f;                                   // sum of the legal priors
+
     for (int a = 0; a < NodeN<S>::A; a++) {               // every action
-        bool legal = (a == S * S) ? (n.num_legal == 0) : (n.legal[a] != 0);   // pass is legal only when no square is
-        n.prior[a] = legal ? priors[a] : 0.0f;            // keep legal priors, zero the rest
+        bool legal;                                       // may the player to move take action a?
+        if (a == S * S) {                                 // the pass action
+            legal = (n.num_legal == 0);                   // is legal only when no square is
+        } else {                                          // a square
+            legal = (n.legal[a] != 0);                    // is legal when it is marked so
+        }
+        if (legal) {                                      // a legal action
+            n.prior[a] = priors[a];                       // keeps the network's prior
+        } else {                                          // an illegal one
+            n.prior[a] = 0.0f;                            // gets no prior at all
+        }
         total += n.prior[a];                              // add it up
     }
-    if (total > 0.0f)                                     // the network gave the legal actions some weight
-        for (int a = 0; a < NodeN<S>::A; a++) n.prior[a] /= total;   // rescale to add up to 1
+
+    if (total > 0.0f) {                                   // the network gave the legal actions some weight
+        for (int a = 0; a < NodeN<S>::A; a++) {           // every action
+            n.prior[a] /= total;                          // rescale to add up to 1
+        }
+    }
 }
 
 // BACKUP: send the leaf's value up the path, flipping the sign at every step. (Same as backup.)

@@ -46,8 +46,10 @@ HD Board start_position() {
 
 // Legal moves for whoever is to move in b (bit i set = square i is legal).
 HD uint64_t legal_now(const Board &b) {
-    return b.side == 0 ? legal_moves(b.black, b.white)   // black to move: black is "me"
-                       : legal_moves(b.white, b.black);  // white to move: white is "me"
+    if (b.side == 0) {                             // black to move: black is "me"
+        return legal_moves(b.black, b.white);      // black's legal squares
+    }
+    return legal_moves(b.white, b.black);          // white to move: white is "me"
 }
 
 // The game is over when neither player has a legal move.
@@ -60,14 +62,27 @@ HD bool is_game_over(const Board &b) {
 // Only meaningful when the game is over.
 HD float result_for_side_to_move(const Board &b) {
     int diff = count_discs(b.black) - count_discs(b.white);   // more than 0 means black is ahead
-    if (b.side == 1) diff = -diff;                            // white to move: look at it from white's side
-    return diff > 0 ? 1.0f : (diff < 0 ? -1.0f : 0.0f);       // turn the disc difference into win / loss / draw
+    if (b.side == 1) {                                        // white to move
+        diff = -diff;                                         // look at it from white's side
+    }
+
+    if (diff > 0) {                                           // the mover has more discs
+        return 1.0f;                                          // a win
+    }
+    if (diff < 0) {                                           // the mover has fewer discs
+        return -1.0f;                                         // a loss
+    }
+    return 0.0f;                                              // equal discs: a draw
 }
 
 // Return the board after playing 'action' (0..63, or PASS_ACTION).
 // The side to move always switches, also on a pass. Assumes the action is legal.
 HD Board apply_action(Board b, int action) {
-    make_move(b, action == PASS_ACTION ? -1 : action);   // make_move uses -1 to mean pass
+    int sq = action;                                     // the square to play
+    if (action == PASS_ACTION) {                         // a pass
+        sq = -1;                                         // make_move uses -1 to mean pass
+    }
+    make_move(b, sq);                                    // place the disc (or pass) and switch turns
     return b;                                            // b was passed by value, so this is a new board
 }
 
@@ -85,7 +100,10 @@ HD uint64_t next_random(uint64_t *s) {
 
 // Pick one of the set bits in 'moves' at random. moves must not be 0.
 HD int random_move(uint64_t moves, uint64_t *rng) {
-    int k = (int)(next_random(rng) % (uint64_t)count_discs(moves));   // which of the set bits to take (0 = lowest)
-    while (k--) moves &= moves - 1;                                   // drop the lowest set bit k times
+    // Which of the set bits to take (0 = lowest)
+    int k = (int)(next_random(rng) % (uint64_t)count_discs(moves));
+    while (k--) {                                                     // k times
+        moves &= moves - 1;                                           // drop the lowest set bit
+    }
     return lowest_bit(moves);                                         // the lowest bit left is our pick
 }

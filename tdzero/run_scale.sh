@@ -3,7 +3,8 @@
 # The same short run (12 x 12 board, 16 small steps x 2 passes) on 1, 2 and 4 GPUs.
 # Each GPU plays its own 4,096 games; at every optimizer step the GPUs' gradients are
 # averaged through the CPU and every GPU gets the same new weights.
-# Submit from the project root with:  sbatch tdzero/run_scale.sh [extra train.py options, e.g. --sync update]
+# Submit from the project root with:
+#   sbatch tdzero/run_scale.sh [extra train.py options, e.g. --sync update]
 
 # Name shown in the queue
 #SBATCH --job-name=tdzero_scale
@@ -15,7 +16,8 @@
 #SBATCH --cpus-per-task=8
 # Stop the job if it runs longer than 40 minutes
 #SBATCH --time=00:40:00
-# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+# Write everything the job prints into runs/, named with the job number
+# (moved into the job folder at the end)
 #SBATCH --output=runs/scale_%j.out
 
 # Stop at the first command that fails, also inside a pipe
@@ -40,8 +42,11 @@ make -C interface libothello_env.so
 for G in 1 2 4; do
     "$PY" -u tdzero/train.py --board-size 12 --minibatches 16 --epochs 2 --lr 3e-4 \
         --amp --graph --overlap --gpus $G --updates 100000 --time-limit 8 --eval-every 0 \
-        --out "$RUN/g$G" "$@" | grep -E "games x|optimizer steps|done:|average speed|Error|error" | tail -4 | sed "s/^/$G GPU: /"
+        --out "$RUN/g$G" "$@" \
+        | grep -E "games x|optimizer steps|done:|average speed|Error|error" \
+        | tail -4 | sed "s/^/$G GPU: /"
 done
 # Draw the graphs of this job into its folder (a failure here must not fail the job)
 "$PY" eval/report.py "$RUN" || echo "report failed"
+# Reached only if no run crashed
 echo "SCALING DONE"

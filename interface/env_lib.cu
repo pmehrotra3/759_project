@@ -49,8 +49,12 @@ int env_has_cuda() {
 }
 
 // The sizes this library was built with, so Python can check they match net.py.
-int env_obs_size()  { return OBS_SIZE; }    // numbers per game in obs (3 planes x 64)
-int env_mask_size() { return MASK_SIZE; }   // numbers per game in mask (65 actions)
+int env_obs_size() {
+    return OBS_SIZE;                   // numbers per game in obs (3 planes x 64)
+}
+int env_mask_size() {
+    return MASK_SIZE;                  // numbers per game in mask (65 actions)
+}
 
 // Restart every game.
 //   device: which GPU the memory is on (ignored for CPU memory)
@@ -62,18 +66,25 @@ int env_reset(int n, void *black, void *white, void *side, void *obs, void *mask
         env_reset_cpu(e);              // run the plain loop
         return 0;                      // done
     }
+
 #ifdef __CUDACC__                      // the GPU path only exists when built with nvcc
     int before = 0;                                   // the GPU that was current when we were called
     cudaError_t err = cudaGetDevice(&before);         // remember it, so the caller's choice is not disturbed
-    if (err != cudaSuccess) return (int)err;          // report a problem
+    if (err != cudaSuccess) {                         // could not read it
+        return (int)err;                              // report a problem
+    }
     err = cudaSetDevice(device);                      // make sure we launch on the GPU that owns the memory
-    if (err != cudaSuccess) return (int)err;          // report a bad device number
-    env_reset_gpu(e, (cudaStream_t)stream);           // queue the kernel on PyTorch's stream, so it runs in order
+    if (err != cudaSuccess) {                         // no such GPU
+        return (int)err;                              // report a bad device number
+    }
+    // Queue the kernel on PyTorch's stream, so it runs in order
+    env_reset_gpu(e, (cudaStream_t)stream);
     err = cudaGetLastError();                         // 0 if the launch was accepted
     cudaSetDevice(before);                            // put the caller's GPU back as the current one
     return (int)err;                                  // report how the launch went
 #else                                  // built without CUDA
-    (void)device; (void)stream;        // these are unused in this build
+    (void)device;                      // unused in this build
+    (void)stream;                      // unused in this build
     return ENV_ERR_NO_CUDA;            // the caller asked for something this build cannot do
 #endif                                 // end of the choice
 }
@@ -88,18 +99,24 @@ int env_step(int n, void *black, void *white, void *side, void *obs, void *mask,
         env_step_cpu(e, (const int32_t *)actions);    // run the plain loop
         return 0;                                     // done
     }
+
 #ifdef __CUDACC__                                     // the GPU path only exists when built with nvcc
     int before = 0;                                   // the GPU that was current when we were called
     cudaError_t err = cudaGetDevice(&before);         // remember it, so the caller's choice is not disturbed
-    if (err != cudaSuccess) return (int)err;          // report a problem
+    if (err != cudaSuccess) {                         // could not read it
+        return (int)err;                              // report a problem
+    }
     err = cudaSetDevice(device);                      // make sure we launch on the GPU that owns the memory
-    if (err != cudaSuccess) return (int)err;          // report a bad device number
+    if (err != cudaSuccess) {                         // no such GPU
+        return (int)err;                              // report a bad device number
+    }
     env_step_gpu(e, (const int32_t *)actions, (cudaStream_t)stream);   // queue the kernel on PyTorch's stream
     err = cudaGetLastError();                         // 0 if the launch was accepted
     cudaSetDevice(before);                            // put the caller's GPU back as the current one
     return (int)err;                                  // report how the launch went
 #else                                                 // built without CUDA
-    (void)device; (void)stream;                       // these are unused in this build
+    (void)device;                                     // unused in this build
+    (void)stream;                                     // unused in this build
     return ENV_ERR_NO_CUDA;                           // the caller asked for something this build cannot do
 #endif                                                // end of the choice
 }
@@ -142,18 +159,26 @@ int envn_reset(int size, int n, void *cells, void *side, void *obs, void *mask, 
         DISPATCH_SIZE(size, envn_reset_cpu<S>(e));                    // the plain loop for this board size
         return 0;                                                     // done
     }
-#ifdef __CUDACC__                                                     // the GPU path only exists when built with nvcc
+
+// The GPU path only exists when built with nvcc
+#ifdef __CUDACC__
     int before = 0;                                                   // the caller's current GPU
     cudaError_t err = cudaGetDevice(&before);                         // remember it
-    if (err != cudaSuccess) return (int)err;                          // report a problem
-    err = cudaSetDevice(device);                                      // launch on the GPU that owns the memory
-    if (err != cudaSuccess) return (int)err;                          // report a bad device number
+    if (err != cudaSuccess) {                                         // could not read it
+        return (int)err;                                              // report a problem
+    }
+    // Launch on the GPU that owns the memory
+    err = cudaSetDevice(device);
+    if (err != cudaSuccess) {                                         // no such GPU
+        return (int)err;                                              // report a bad device number
+    }
     DISPATCH_SIZE(size, envn_reset_gpu<S>(e, (cudaStream_t)stream));  // queue the kernel on PyTorch's stream
     err = cudaGetLastError();                                         // 0 if the launch was accepted
     cudaSetDevice(before);                                            // put the caller's GPU back
     return (int)err;                                                  // report how the launch went
 #else                                                                 // built without CUDA
-    (void)device; (void)stream;                                       // unused in this build
+    (void)device;                                                     // unused in this build
+    (void)stream;                                                     // unused in this build
     return ENV_ERR_NO_CUDA;                                           // cannot do GPU work
 #endif                                                                // end of the choice
 }
@@ -167,18 +192,28 @@ int envn_step(int size, int n, void *cells, void *side, void *obs, void *mask, v
         DISPATCH_SIZE(size, envn_step_cpu<S>(e, a));                  // the plain loop for this board size
         return 0;                                                     // done
     }
-#ifdef __CUDACC__                                                     // the GPU path only exists when built with nvcc
+
+// The GPU path only exists when built with nvcc
+#ifdef __CUDACC__
     int before = 0;                                                   // the caller's current GPU
     cudaError_t err = cudaGetDevice(&before);                         // remember it
-    if (err != cudaSuccess) return (int)err;                          // report a problem
-    err = cudaSetDevice(device);                                      // launch on the GPU that owns the memory
-    if (err != cudaSuccess) return (int)err;                          // report a bad device number
-    DISPATCH_SIZE(size, envn_step_gpu<S>(e, a, (cudaStream_t)stream));   // queue the kernel on PyTorch's stream
+    if (err != cudaSuccess) {                                         // could not read it
+        return (int)err;                                              // report a problem
+    }
+    // Launch on the GPU that owns the memory
+    err = cudaSetDevice(device);
+    if (err != cudaSuccess) {                                         // no such GPU
+        return (int)err;                                              // report a bad device number
+    }
+    // Queue the kernel on PyTorch's stream
+    DISPATCH_SIZE(size, envn_step_gpu<S>(e, a, (cudaStream_t)stream));
     err = cudaGetLastError();                                         // 0 if the launch was accepted
     cudaSetDevice(before);                                            // put the caller's GPU back
     return (int)err;                                                  // report how the launch went
 #else                                                                 // built without CUDA
-    (void)device; (void)stream; (void)a;                              // unused in this build
+    (void)device;                                                     // unused in this build
+    (void)stream;                                                     // unused in this build
+    (void)a;                                                          // unused in this build
     return ENV_ERR_NO_CUDA;                                           // cannot do GPU work
 #endif                                                                // end of the choice
 }
@@ -190,26 +225,41 @@ int envn_step(int size, int n, void *cells, void *side, void *obs, void *mask, v
 int envn_children(int size, int k, const void *parents, const void *parent, const void *action,
                   void *obs, void *mask, void *term, void *is_term, int on_gpu, int device, void *stream) {
     const float *pp = (const float *)parents;                         // the parents' input planes
-    const int32_t *pi = (const int32_t *)parent, *ai = (const int32_t *)action;   // which parent, which move
-    float *o = (float *)obs, *t = (float *)term;                      // child inputs and finished-game results
-    uint8_t *m = (uint8_t *)mask, *it = (uint8_t *)is_term;           // child masks and finished-game flags
-    if (k == 0) return 0;                                             // nothing to do
+    const int32_t *pi = (const int32_t *)parent;                      // which parent each child comes from
+    const int32_t *ai = (const int32_t *)action;                      // which move was played
+    float *o = (float *)obs;                                          // child inputs
+    float *t = (float *)term;                                         // finished-game results
+    uint8_t *m = (uint8_t *)mask;                                     // child masks
+    uint8_t *it = (uint8_t *)is_term;                                 // finished-game flags
+    if (k == 0) {                                                     // no children
+        return 0;                                                     // nothing to do
+    }
     if (!on_gpu) {                                                    // CPU memory
-        DISPATCH_SIZE(size, children_cpu<S>(k, pp, pi, ai, o, m, t, it));   // the plain loop for this board size
+        // The plain loop for this board size
+        DISPATCH_SIZE(size, children_cpu<S>(k, pp, pi, ai, o, m, t, it));
         return 0;                                                     // done
     }
-#ifdef __CUDACC__                                                     // the GPU path only exists when built with nvcc
+
+// The GPU path only exists when built with nvcc
+#ifdef __CUDACC__
     int before = 0;                                                   // the caller's current GPU
     cudaError_t err = cudaGetDevice(&before);                         // remember it
-    if (err != cudaSuccess) return (int)err;                          // report a problem
-    err = cudaSetDevice(device);                                      // launch on the GPU that owns the memory
-    if (err != cudaSuccess) return (int)err;                          // report a bad device number
-    DISPATCH_SIZE(size, children_gpu<S>(k, pp, pi, ai, o, m, t, it, (cudaStream_t)stream));   // one thread per child
+    if (err != cudaSuccess) {                                         // could not read it
+        return (int)err;                                              // report a problem
+    }
+    // Launch on the GPU that owns the memory
+    err = cudaSetDevice(device);
+    if (err != cudaSuccess) {                                         // no such GPU
+        return (int)err;                                              // report a bad device number
+    }
+    // One thread per child, on PyTorch's stream
+    DISPATCH_SIZE(size, children_gpu<S>(k, pp, pi, ai, o, m, t, it, (cudaStream_t)stream));
     err = cudaGetLastError();                                         // 0 if the launch was accepted
     cudaSetDevice(before);                                            // put the caller's GPU back
     return (int)err;                                                  // report how the launch went
 #else                                                                 // built without CUDA
-    (void)device; (void)stream;                                       // unused in this build
+    (void)device;                                                     // unused in this build
+    (void)stream;                                                     // unused in this build
     return ENV_ERR_NO_CUDA;                                           // cannot do GPU work
 #endif                                                                // end of the choice
 }

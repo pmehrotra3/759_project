@@ -35,22 +35,31 @@ RUN="runs/az_train_$SLURM_JOB_ID"
 mkdir -p "$RUN"
 # When the job ends, move the Slurm log into the folder too
 trap 'mv -f "runs/az_train_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
+
 # Print which GPU we got
 nvidia-smi --query-gpu=name,memory.total --format=csv
-# Build the game environment library and the search library
+
+# Build the game environment library
 make -C interface libothello_env.so
+# Build the search library and the single-game test
 make -C alphazero libaz.so test_mcts
+
 # Jeffrey's single-game search test (fake network)
 ./alphazero/test_mcts | tail -3
 # The batched search against an exact endgame solver
 "$PY" -u alphazero/test_az.py
+
 # With --gpu-search: build the GPU search for this GPU and check it before training with it
 if [[ " $* " == *" --gpu-search "* ]]; then
+    # Compile the kernels for the GPU this job is running on
     make -C alphazero libaz_gpu.so ARCH=native
+    # The GPU search against the CPU search and the exact endgame solver
     "$PY" -u alphazero/test_az_gpu.py
 fi
+
 # Train for 30 minutes: 512 games, 32 simulations per move, a strength check every minute
 "$PY" -u alphazero/train.py --games 512 --sims 32 --time-limit 30 --eval-every 60 \
     --out "$RUN" "$@"
+
 # Draw the graphs of this job into its folder (a failure here must not fail the job)
 "$PY" eval/report.py "$RUN" || echo "report failed"

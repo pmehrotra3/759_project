@@ -26,7 +26,8 @@ def check(ok, what):
 
 def random_legal_actions(mask, generator):
     """Pick one legal action per game, uniformly at random, from a 0/1 mask."""
-    return torch.multinomial(mask.float(), 1, generator=generator).squeeze(1)   # every legal action is equally likely
+    # Every legal action is equally likely
+    return torch.multinomial(mask.float(), 1, generator=generator).squeeze(1)
 
 
 def cpu_checks():
@@ -37,8 +38,12 @@ def cpu_checks():
     env.reset()                                                        # every game at the start position
     opening = torch.zeros(65, dtype=torch.uint8)                       # the mask we expect at the start
     opening[[20, 29, 34, 43]] = 1                                      # the four opening moves
-    check(bool((env.mask == opening).all()), "after reset every mask shows the 4 opening moves")   # reset wrote into the tensor
-    check(bool((env.obs.sum(dim=(2, 3)) == torch.tensor([2.0, 2.0, 4.0])).all()), "obs planes hold 2 discs, 2 discs, 4 legal moves")   # obs too
+    # reset wrote into the tensor
+    check(bool((env.mask == opening).all()), "after reset every mask shows the 4 opening moves")
+    # obs too
+    check(bool((env.obs.sum(dim=(2, 3)) == torch.tensor([2.0, 2.0, 4.0])).all()),
+          "obs planes hold 2 discs, 2 discs, 4 legal moves")
+
     finished, illegal = 0, 0                                           # things we count along the way
     for _ in range(200):                                               # play 200 steps
         env.step(random_legal_actions(env.mask, gen))                  # one random legal action per game
@@ -46,7 +51,8 @@ def cpu_checks():
         illegal += int(env.illegal.sum())                              # actions that had to be replaced
     print(f"        games finished: {finished}, illegal actions: {illegal}")   # what was covered
     check(finished > 0 and illegal == 0, "games finish and legal actions are accepted")   # sensible behaviour
-    check(bool((env.mask.sum(dim=1) > 0).all()), "every game always has at least one legal action")   # needed for sampling
+    # Needed for sampling
+    check(bool((env.mask.sum(dim=1) > 0).all()), "every game always has at least one legal action")
 
 
 def gpu_checks():
@@ -67,50 +73,72 @@ def gpu_checks():
     finished = 0                                                       # finished games along the way
     for t in range(steps + 1):                                         # t = 0 compares the reset itself
         if t > 0:                                                      # from step 1 on: pick actions and step
-            actions = random_legal_actions(cpu_env.mask, gen)          # choose on the CPU so both sides get the same actions
+            # Choose on the CPU so both sides get the same actions
+            actions = random_legal_actions(cpu_env.mask, gen)
             cpu_env.step(actions)                                      # CPU step
             gpu_env.step(actions.to(dev))                              # GPU step with the same actions
             finished += int(cpu_env.done.sum())                        # count finished games
         for name in names:                                             # compare every array
-            if not torch.equal(getattr(gpu_env, name).cpu(), getattr(cpu_env, name)):   # bring the GPU copy back and compare exactly
+            # GPU copy back, compare exactly
+            if not torch.equal(getattr(gpu_env, name).cpu(), getattr(cpu_env, name)):
                 bad = bad or (t, name)                                 # remember the first difference
         if bad:                                                        # something differed
             break                                                      # no point going on
     print(f"        {n} games x {steps} steps, {finished} games finished")   # what was covered
-    check(bad is None, "all 7 tensors are identical on GPU and CPU after every step" + (f" (first difference: {bad})" if bad else ""))   # the main result
-    check(gpu_env.obs.data_ptr() == address_before and gpu_env.obs.is_cuda, "obs is still the same GPU memory: updated in place, never copied")   # zero copy
+    # Added to the message when something differed
+    detail = ""
+    if bad:                                                            # there was a difference
+        detail = f" (first difference: {bad})"                         # say where
+    # The main result
+    check(bad is None, "all 7 tensors are identical on GPU and CPU after every step" + detail)
+    # Zero copy
+    check(gpu_env.obs.data_ptr() == address_before and gpu_env.obs.is_cuda,
+          "obs is still the same GPU memory: updated in place, never copied")
 
     print("Check 3: the full loop on the GPU: network -> sample -> step")   # heading
-    torch.manual_seed(759)                                             # same network weights and samples every run
+    # Same network weights and samples every run
+    torch.manual_seed(759)
     n, steps = 16384, 100                                              # size of the run
     env = OthelloEnv(n, dev)                                           # the games
     net = OthelloNet().to(dev).eval()                                  # the shared network, in inference mode
     env.reset()                                                        # every game at the start position
-    illegal = torch.zeros((), dtype=torch.int64, device=dev)           # running count of illegal actions, kept on the GPU
-    finished = torch.zeros((), dtype=torch.int64, device=dev)          # running count of finished games, kept on the GPU
-    net_ms, step_ms = 0.0, 0.0                                         # time spent in the network and in the game
+    # Running count of illegal actions, kept on the GPU
+    illegal = torch.zeros((), dtype=torch.int64, device=dev)
+    # Running count of finished games, kept on the GPU
+    finished = torch.zeros((), dtype=torch.int64, device=dev)
+    # Time spent in the network and in the game
+    net_ms, step_ms = 0.0, 0.0
     with torch.no_grad():                                              # playing only, no learning here
         logits, _ = net(env.obs)                                       # warm-up pass (not timed)
         torch.cuda.synchronize()                                       # wait for the GPU
         t_start = time.perf_counter()                                  # start the overall timer
         for _ in range(steps):                                         # the loop that self-play will use
             t0 = time.perf_counter()                                   # start timing the network part
-            logits, _ = net(env.obs)                                   # the network reads the positions straight from GPU memory
+            # The network reads the positions straight from GPU memory
+            logits, _ = net(env.obs)
             actions, _ = sample_actions(logits, env.mask)              # pick one legal action per game
-            torch.cuda.synchronize()                                   # wait, only so that the two parts can be timed separately
+            # Wait, only so that the two parts can be timed separately
+            torch.cuda.synchronize()
             t1 = time.perf_counter()                                   # network part done
-            env.step(actions)                                          # our kernel moves every game, writing obs and mask in place
+            # Our kernel moves every game, writing obs and mask in place
+            env.step(actions)
             torch.cuda.synchronize()                                   # wait, only for the timing
             t2 = time.perf_counter()                                   # game part done
             net_ms += (t1 - t0) * 1e3                                  # add up the network time
             step_ms += (t2 - t1) * 1e3                                 # add up the game time
-            illegal += env.illegal.sum()                               # count replaced actions (stays on the GPU)
-            finished += env.done.sum()                                 # count finished games (stays on the GPU)
+            # Count replaced actions (stays on the GPU)
+            illegal += env.illegal.sum()
+            # Count finished games (stays on the GPU)
+            finished += env.done.sum()
         total_s = time.perf_counter() - t_start                        # overall time
-    print(f"        {n} games x {steps} steps: {n * steps / total_s:.3e} game-steps/s")   # throughput of the whole loop
-    print(f"        per step: network + sampling {net_ms / steps:.2f} ms, game kernel {step_ms / steps:.3f} ms")   # where the time goes
+    # Throughput of the whole loop
+    print(f"        {n} games x {steps} steps: {n * steps / total_s:.3e} game-steps/s")
+    # Where the time goes
+    print(f"        per step: network + sampling {net_ms / steps:.2f} ms, "
+          f"game kernel {step_ms / steps:.3f} ms")
     print(f"        games finished: {int(finished)}, illegal actions: {int(illegal)}")   # what happened
-    check(int(illegal) == 0, "the network never played an illegal action (mask and actions were in sync)")   # ordering is right
+    # The ordering is right
+    check(int(illegal) == 0, "the network never played an illegal action (mask and actions were in sync)")
     check(int(finished) > 0, "games ran to the end")                   # 100 steps is more than one game
 
     print("Check 4: the same loop with no waiting in between (how training will run)")   # heading
@@ -119,15 +147,19 @@ def gpu_checks():
     with torch.no_grad():                                              # playing only
         torch.cuda.synchronize()                                       # start from an idle GPU
         t_start = time.perf_counter()                                  # start the timer
-        for _ in range(steps):                                         # same loop, but nothing waits for the GPU
+        # Same loop, but nothing waits for the GPU
+        for _ in range(steps):
             logits, _ = net(env.obs)                                   # queue the forward pass
             actions, _ = sample_actions(logits, env.mask)              # queue the sampling
-            env.step(actions)                                          # queue our kernel right behind it on the same stream
+            # Queue our kernel right behind it on the same stream
+            env.step(actions)
             illegal += env.illegal.sum()                               # queue the count
         torch.cuda.synchronize()                                       # wait once, at the very end
         total_s = time.perf_counter() - t_start                        # overall time
-    print(f"        {n} games x {steps} steps: {n * steps / total_s:.3e} game-steps/s")   # throughput without the waits
-    check(int(illegal) == 0, "still no illegal actions: our kernel runs in order with PyTorch's work")   # stream ordering holds
+    # Throughput without the waits
+    print(f"        {n} games x {steps} steps: {n * steps / total_s:.3e} game-steps/s")
+    # Stream ordering holds
+    check(int(illegal) == 0, "still no illegal actions: our kernel runs in order with PyTorch's work")
 
 
 def main():

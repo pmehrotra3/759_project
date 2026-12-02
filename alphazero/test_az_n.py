@@ -67,9 +67,11 @@ def main():
         mask = torch.cat([mask, ~mask.any(dim=1, keepdim=True)], dim=1)   # plus pass where no square is legal
         v = BatchedSearch(netS, 128, 64, device, board_size=S).run(obs)   # search every position
         check(bool((v.sum(dim=1) == 64).all()), f"{S} x {S}: every root has exactly 64 visits")   # one per simulation
-        check(bool(((v > 0) <= mask).all()), f"{S} x {S}: only legal moves are ever visited")    # never an illegal one
+        check(bool(((v > 0) <= mask).all()), f"{S} x {S}: only legal moves are ever visited")    # never illegal
         r = play_match(AlphaZeroAgent(netS, 16, device), RandomAgent(), 16, device, board_size=S)   # as an agent
-        print(f"        {S} x {S}: untrained net + 16 simulations vs random: {r['wins']}-{r['draws']}-{r['losses']}")   # result
+        # the result
+        print(f"        {S} x {S}: untrained net + 16 simulations vs random: "
+              f"{r['wins']}-{r['draws']}-{r['losses']}")
         check(r["games"] == 16, f"{S} x {S}: every game was played to the end")   # it always returned a legal move
 
     print("\nALL CHECKS PASSED")                                      # reached only if nothing failed

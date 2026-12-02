@@ -33,13 +33,17 @@ RUN="runs/az_gpu_test_$SLURM_JOB_ID"
 mkdir -p "$RUN"
 # When the job ends, move the Slurm log into the folder too
 trap 'mv -f "runs/az_gpu_test_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
+
 # Print which GPU we got
 nvidia-smi --query-gpu=name,memory.total --format=csv
-# Build the game environment, the CPU search (the reference) and the GPU search.
-# ARCH=native compiles the kernels for the GPU this job is running on.
+
+# Build the game environment library
 make -C interface libothello_env.so
+# Build the CPU search (the reference) and the single-game test
 make -C alphazero libaz.so test_mcts
+# Build the GPU search; ARCH=native compiles the kernels for the GPU this job is running on
 make -C alphazero libaz_gpu.so ARCH=native
+
 # Jeffrey's single-game search test (fake network, CPU)
 ./alphazero/test_mcts | tail -3
 # The GPU search against the CPU search and the exact endgame solver

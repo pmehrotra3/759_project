@@ -33,31 +33,43 @@ RUN="runs/compare_$SLURM_JOB_ID"
 mkdir -p "$RUN"
 # When the job ends, move the Slurm log into the folder too
 trap 'mv -f "runs/compare_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
-# Build the game environment library and the search library
+# Build the game environment library that Python loads
 make -C interface libothello_env.so
+# Build the AlphaZero search library
 make -C alphazero libaz.so
-# The two runs: first WarpZero (TD), then AlphaZero
+# The first argument is the WarpZero (TD) run folder
 TD="$1"
+# The second argument is the AlphaZero run folder
 AZ="$2"
-# How long each one trained, read from the last line of its log (column 2 = seconds)
+# How long WarpZero trained, read from the last line of its log (column 2 = seconds)
 echo "WarpZero training time: $(tail -1 "$TD/log.csv" | cut -d, -f2) s"
+# The same for AlphaZero
 echo "AlphaZero training time: $(tail -1 "$AZ/log.csv" | cut -d, -f2) s"
 
 # 1. One shared Elo pool: random + 10 checkpoints of each run, networks only, 200 games per pair
 "$PY" -u eval/rate_checkpoints.py "$TD" "$AZ" --games 200 --max-checkpoints 10
-# Keep a copy of both Elo tables in this job's folder, named after the runs, so the graph page can draw them
+# Keep a copy of WarpZero's Elo table in this job's folder, named after the run, so the graph page can draw it
 cp "$TD/elo.csv" "$RUN/elo_$(basename "$TD").csv"
+# The same for AlphaZero's Elo table
 cp "$AZ/elo.csv" "$RUN/elo_$(basename "$AZ").csv"
+# Redraw WarpZero's own graph page, which now has Elo curves too (a failure here must not fail the job)
+"$PY" eval/report.py "$TD" || echo "report failed"
+# The same for AlphaZero's own graph page
+"$PY" eval/report.py "$AZ" || echo "report failed"
 
 # Every head-to-head match is also recorded as a row of head_to_head.csv in this job's folder
 H2H="--csv $RUN/head_to_head.csv"
 # 2. Final network against final network, no search for either side
-"$PY" -u eval/head_to_head.py "$TD/latest.pt" "$AZ/latest.pt" --games 1000 $H2H --label "networks only"
+"$PY" -u eval/head_to_head.py "$TD/latest.pt" "$AZ/latest.pt" --games 1000 \
+    $H2H --label "networks only"
 # 3. The same, but AlphaZero searches 32 simulations before every move (how it plays in practice)
-"$PY" -u eval/head_to_head.py "$TD/latest.pt" "$AZ/latest.pt" --games 200 --sims-b 32 $H2H --label "vs AlphaZero + search"
+"$PY" -u eval/head_to_head.py "$TD/latest.pt" "$AZ/latest.pt" --games 200 --sims-b 32 \
+    $H2H --label "vs AlphaZero + search"
 # 4. Fair to WarpZero too: both sides get the same 32-simulation search at play time
-"$PY" -u eval/head_to_head.py "$TD/latest.pt" "$AZ/latest.pt" --games 200 --sims-a 32 --sims-b 32 $H2H --label "both searching"
+"$PY" -u eval/head_to_head.py "$TD/latest.pt" "$AZ/latest.pt" --games 200 --sims-a 32 --sims-b 32 \
+    $H2H --label "both searching"
 
 # Draw the graphs of this comparison into its folder (a failure here must not fail the job)
 "$PY" eval/report.py "$RUN" || echo "report failed"
+# Mark the end of the job in the log
 echo "COMPARISON DONE"

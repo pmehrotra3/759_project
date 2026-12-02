@@ -38,13 +38,18 @@ def check(ok, what):
 
 
 # ---- a tiny, slow, exact Othello solver (only used on positions with a few empty squares) ----
-SHIFTS = [(1, 0xfefefefefefefefe), (-1, 0x7f7f7f7f7f7f7f7f), (8, FULL), (-8, FULL),          # right, left, down, up
-          (9, 0xfefefefefefefefe), (7, 0x7f7f7f7f7f7f7f7f), (-7, 0xfefefefefefefefe), (-9, 0x7f7f7f7f7f7f7f7f)]   # diagonals
+SHIFTS = [(1, 0xfefefefefefefefe), (-1, 0x7f7f7f7f7f7f7f7f), (8, FULL), (-8, FULL),   # right, left, down, up
+          (9, 0xfefefefefefefefe), (7, 0x7f7f7f7f7f7f7f7f),                            # down-right, down-left
+          (-7, 0xfefefefefefefefe), (-9, 0x7f7f7f7f7f7f7f7f)]                          # up-right, up-left
 
 
 def shift(b, d, edge):
     """Move every bit one step in a direction, dropping bits that would wrap round an edge."""
-    return ((b << d) if d > 0 else (b >> -d)) & edge & FULL     # same masks as othello.cuh
+    if d > 0:                                                   # a positive direction
+        moved = b << d                                          # moves the bits up
+    else:                                                       # a negative one
+        moved = b >> -d                                         # moves them down
+    return moved & edge & FULL                                  # same masks as othello.cuh
 
 
 def flips(me, opp, sq):
@@ -74,6 +79,7 @@ def solve(me, opp):
             diff = bin(me).count("1") - bin(opp).count("1")     # disc difference from my side
             return (diff > 0) - (diff < 0)                      # +1, 0 or -1
         return -solve(opp, me)                                  # I pass; their best result is my worst
+
     best = -2                                                   # worse than any real result
     for sq in mine:                                             # try every move
         f = flips(me, opp, sq)                                  # what it flips
@@ -95,6 +101,7 @@ def endgame_positions(count, max_empty, seed):
     env = OthelloEnv(256, "cpu")                                # 256 random games side by side
     env.reset()                                                 # start them
     found = []                                                  # the positions collected
+
     for _ in range(4000):                                       # plenty of steps
         filled = env.obs[:, 0].sum(dim=(1, 2)) + env.obs[:, 1].sum(dim=(1, 2))   # discs on each board
         good = (64 - filled <= max_empty) & (env.mask[:, :64].sum(dim=1) >= 2)   # near the end, with a real choice
@@ -103,6 +110,7 @@ def endgame_positions(count, max_empty, seed):
         if len(found) >= count:                                 # enough
             return torch.stack(found[:count])                   # as one tensor
         env.step(torch.multinomial(env.mask.float(), 1, generator=gen).squeeze(1))   # random legal moves
+
     return torch.stack(found)                                   # as many as were found
 
 
@@ -124,7 +132,9 @@ def main():
         got = -solve(opp & ~f, me | f | (1 << a))               # the result after that move, with perfect play
         worse += got < best                                     # did it throw away a better result?
     print(f"        {len(positions)} positions, {worse} where the search chose a worse move")   # the count
-    check(worse == 0, "the search never chooses a worse move than the solver (signs and passes are right)")   # the key property
+    # the key property
+    check(worse == 0,
+          "the search never chooses a worse move than the solver (signs and passes are right)")
 
     print("Check 2: the visit counts add up")                   # heading
     check(bool((visits.sum(dim=1) == 400).all()), "every root has exactly 400 visits")   # one per simulation

@@ -46,8 +46,12 @@ static Board board_from_obs(const float *obs) {
     b.black = 0;                                        // no discs yet
     b.white = 0;                                        // no discs yet
     for (int sq = 0; sq < 64; sq++) {                   // go through all 64 squares
-        if (obs[sq] > 0.5f)      b.black |= 1ULL << sq; // plane 0: the mover's disc is here
-        if (obs[64 + sq] > 0.5f) b.white |= 1ULL << sq; // plane 1: the other player's disc is here
+        if (obs[sq] > 0.5f) {                           // plane 0 is set here
+            b.black |= 1ULL << sq;                      // the mover's disc is on this square
+        }
+        if (obs[64 + sq] > 0.5f) {                      // plane 1 is set here
+            b.white |= 1ULL << sq;                      // the other player's disc is on this square
+        }
     }
     b.side = 0;                                         // the mover plays the "black" slot
     return b;                                           // done
@@ -60,7 +64,9 @@ static void write_node(const Node &node, float *obs, uint8_t *mask, int i) {
     float   *o = obs  + (size_t)i * OBS_SIZE;           // this game's row of network input
     uint8_t *m = mask + (size_t)i * MASK_SIZE;          // this game's row of the legal mask
     env_write_outputs(node.board, o, m);                // the same planes and mask the environment writes
-    if (node.terminal) m[PASS_ACTION] = 1;              // keep at least one action "legal" (see above)
+    if (node.terminal) {                                // a finished game has no legal action
+        m[PASS_ACTION] = 1;                             // keep at least one action "legal" (see above)
+    }
 }
 
 extern "C" { // plain C names, so Python can find the functions by name
@@ -94,7 +100,8 @@ int az_set_roots(void *handle, const float *root_obs, float *obs, uint8_t *mask)
     for (int i = 0; i < s->n; i++) {                    // every game
         Tree &t = s->trees[i];                          // its tree
         t.count = 0;                                    // throw the old tree away
-        int root = add_node(t, board_from_obs(root_obs + (size_t)i * OBS_SIZE));   // node 0 = the current position
+        // node 0 = the current position, rebuilt from this game's row of root_obs
+        int root = add_node(t, board_from_obs(root_obs + (size_t)i * OBS_SIZE));
         write_node(t.nodes[root], obs, mask, i);        // hand the root to the network
     }
     return 0;                                           // no errors
@@ -107,9 +114,13 @@ int az_expand_roots(void *handle, const float *priors) {
     #pragma omp parallel for schedule(static)           // share the games between CPU threads
     for (int i = 0; i < s->n; i++) {                    // every game
         NetOutput out;                                  // the shape expand() takes
-        for (int a = 0; a < NUM_ACTIONS; a++) out.prior[a] = priors[(size_t)i * NUM_ACTIONS + a];   // copy this game's row
+        for (int a = 0; a < NUM_ACTIONS; a++) {         // every action
+            out.prior[a] = priors[(size_t)i * NUM_ACTIONS + a];   // copy this game's row
+        }
         out.value = 0.0f;                               // the root's value is not used
-        if (!s->trees[i].nodes[0].terminal) expand(s->trees[i], 0, out);   // a finished root has nothing to expand
+        if (!s->trees[i].nodes[0].terminal) {           // a finished root has nothing to expand
+            expand(s->trees[i], 0, out);                // store the priors in the root
+        }
     }
     return 0;                                           // no errors
 }
@@ -124,7 +135,10 @@ int az_select(void *handle, float *obs, uint8_t *mask, uint8_t *terminal) {
     #pragma omp parallel for schedule(static) reduction(|:full)   // share the games; combine the "full" flags
     for (int i = 0; i < s->n; i++) {                    // every game
         Tree &t = s->trees[i];                          // its tree
-        if (t.count >= MAX_NODES - 1) { full = 1; continue; }   // no room for another node: report it
+        if (t.count >= MAX_NODES - 1) {                 // no room for another node
+            full = 1;                                   // report it
+            continue;                                   // and skip this game
+        }
         int leaf = select_leaf(t, s->paths[i]);         // walk down, adding one new node at the bottom
         s->leaves[i] = leaf;                            // remember where this simulation ended
         terminal[i] = (uint8_t)t.nodes[leaf].terminal;  // finished game or not
@@ -146,7 +160,9 @@ int az_backup(void *handle, const float *priors, const float *values) {
             value = t.nodes[leaf].terminal_value;       // the real result, no network needed
         } else {                                        // a new position
             NetOutput out;                              // the shape expand() takes
-            for (int a = 0; a < NUM_ACTIONS; a++) out.prior[a] = priors[(size_t)i * NUM_ACTIONS + a];   // copy this game's row
+            for (int a = 0; a < NUM_ACTIONS; a++) {     // every action
+                out.prior[a] = priors[(size_t)i * NUM_ACTIONS + a];   // copy this game's row
+            }
             out.value = values[i];                      // the network's value
             expand(t, leaf, out);                       // store the priors in the leaf
             value = values[i];                          // and use the network's value
@@ -160,9 +176,11 @@ int az_backup(void *handle, const float *priors, const float *values) {
 //   visits: [n, 65]
 int az_visits(void *handle, float *visits) {
     Search *s = (Search *)handle;                       // the library's state
-    for (int i = 0; i < s->n; i++)                      // every game
-        for (int a = 0; a < NUM_ACTIONS; a++)           // every action
+    for (int i = 0; i < s->n; i++) {                    // every game
+        for (int a = 0; a < NUM_ACTIONS; a++) {         // every action
             visits[(size_t)i * NUM_ACTIONS + a] = (float)s->trees[i].nodes[0].visits[a];   // copy the root's counts
+        }
+    }
     return 0;                                           // no errors
 }
 
@@ -177,7 +195,7 @@ int az_visits(void *handle, float *visits) {
 
 // What every board size can do (Python only ever sees a pointer to this).
 struct SearchN {
-    virtual ~SearchN() {}                                                       // so deleting through this pointer frees everything
+    virtual ~SearchN() {}                                                       // so delete frees the right class
     virtual void set_roots(const float *root_obs, float *obs, uint8_t *mask) = 0;   // new trees from root positions
     virtual void expand_roots(const float *priors) = 0;                         // priors for the roots
     virtual int  select(float *obs, uint8_t *mask, uint8_t *terminal) = 0;      // SELECT in every tree
@@ -194,40 +212,59 @@ struct SearchSized : SearchN {
     std::vector<PathN> paths;                             // the path the last SELECT took in each tree
     std::vector<int> leaves;                              // the leaf it reached
 
-    explicit SearchSized(int games) : n(games), trees(games), paths(games), leaves(games, 0) {}   // allocate everything
+    // Allocate everything: one tree, one path and one leaf index per game.
+    explicit SearchSized(int games) : n(games), trees(games), paths(games), leaves(games, 0) {}
 
     // Write one node's network input into row i (pass switched on for finished games, as in write_node).
     void write(const NodeN<S> &node, float *obs, uint8_t *mask, int i) {
         float *o = obs + (size_t)i * 3 * S * S;           // this game's row of network input
         uint8_t *m = mask + (size_t)i * A;                // this game's row of the legal mask
         write_outputs_n<S>(node.cells, (uint8_t)(node.side + 1), o, m);   // planes and mask for the player to move
-        if (node.terminal) m[S * S] = 1;                  // keep one action "legal" so the softmax is defined
+        if (node.terminal) {                              // a finished game has no legal action
+            m[S * S] = 1;                                 // keep one action "legal" so the softmax is defined
+        }
     }
 
+    // Start every tree again from the root positions (one row of network input per game).
     void set_roots(const float *root_obs, float *obs, uint8_t *mask) override {
         #pragma omp parallel for schedule(static)         // games are independent
         for (int i = 0; i < n; i++) {                     // every game
             const float *r = root_obs + (size_t)i * 3 * S * S;   // its root position as network input
             uint8_t cells[S * S];                         // rebuilt as a board: the mover plays black
-            for (int sq = 0; sq < S * S; sq++)            // every square
-                cells[sq] = r[sq] > 0.5f ? 1 : (r[S * S + sq] > 0.5f ? 2 : 0);   // plane 0 = mover (1), plane 1 = other (2)
+            for (int sq = 0; sq < S * S; sq++) {          // every square
+                if (r[sq] > 0.5f) {                       // plane 0 is set here
+                    cells[sq] = 1;                        // the mover's disc (black)
+                } else if (r[S * S + sq] > 0.5f) {        // plane 1 is set here
+                    cells[sq] = 2;                        // the other player's disc (white)
+                } else {                                  // neither plane is set
+                    cells[sq] = 0;                        // an empty square
+                }
+            }
             trees[i].count = 0;                           // throw the old tree away
             add_node_n<S>(trees[i], cells, 0);            // node 0 = the current position, the mover to play
             write(trees[i].nodes[0], obs, mask, i);       // hand the root to the network
         }
     }
 
+    // Give every root its priors.
     void expand_roots(const float *priors) override {
         #pragma omp parallel for schedule(static)         // games are independent
-        for (int i = 0; i < n; i++)                       // every game
-            if (!trees[i].nodes[0].terminal) expand_n<S>(trees[i], 0, priors + (size_t)i * A);   // a finished root has nothing to expand
+        for (int i = 0; i < n; i++) {                     // every game
+            if (!trees[i].nodes[0].terminal) {            // a finished root has nothing to expand
+                expand_n<S>(trees[i], 0, priors + (size_t)i * A);   // store this game's row of priors
+            }
+        }
     }
 
+    // SELECT in every tree; returns 1 if a tree ran out of room.
     int select(float *obs, uint8_t *mask, uint8_t *terminal) override {
         int full = 0;                                     // becomes 1 if a tree has no room left
         #pragma omp parallel for schedule(static) reduction(|:full)   // games are independent
         for (int i = 0; i < n; i++) {                     // every game
-            if (trees[i].count >= MAX_NODES_N - 1) { full = 1; continue; }   // no room for another node
+            if (trees[i].count >= MAX_NODES_N - 1) {      // no room for another node
+                full = 1;                                 // report it
+                continue;                                 // and skip this game
+            }
             int leaf = select_leaf_n<S>(trees[i], paths[i]);   // walk down, adding one node
             leaves[i] = leaf;                             // remember where it ended
             terminal[i] = (uint8_t)trees[i].nodes[leaf].terminal;   // finished game or not
@@ -236,6 +273,7 @@ struct SearchSized : SearchN {
         return full;                                      // 0 = fine
     }
 
+    // EXPAND + BACKUP in every tree, with the network's answer for the leaves.
     void backup(const float *priors, const float *values) override {
         #pragma omp parallel for schedule(static)         // games are independent
         for (int i = 0; i < n; i++) {                     // every game
@@ -249,10 +287,13 @@ struct SearchSized : SearchN {
         }
     }
 
+    // The visit count of every root action.
     void visits(float *out) override {
-        for (int i = 0; i < n; i++)                       // every game
-            for (int a = 0; a < A; a++)                   // every action
+        for (int i = 0; i < n; i++) {                     // every game
+            for (int a = 0; a < A; a++) {                 // every action
                 out[(size_t)i * A + a] = (float)trees[i].nodes[0].visits[a];   // the root's counts
+            }
+        }
     }
 };
 
@@ -268,12 +309,44 @@ void *azn_create(int size, int n) {
         default: return nullptr;                          // not supported
     }
 }
-void azn_destroy(void *h) { delete (SearchN *)h; }                                          // free everything
-int  azn_max_simulations() { return MAX_NODES_N - 2; }                                     // room per tree
-int  azn_set_roots(void *h, const float *r, float *o, uint8_t *m) { ((SearchN *)h)->set_roots(r, o, m); return 0; }   // new trees
-int  azn_expand_roots(void *h, const float *p) { ((SearchN *)h)->expand_roots(p); return 0; }        // root priors
-int  azn_select(void *h, float *o, uint8_t *m, uint8_t *t) { return ((SearchN *)h)->select(o, m, t); }   // SELECT
-int  azn_backup(void *h, const float *p, const float *v) { ((SearchN *)h)->backup(p, v); return 0; }    // EXPAND + BACKUP
-int  azn_visits(void *h, float *out) { ((SearchN *)h)->visits(out); return 0; }                        // the answer
+
+// Free everything azn_create made.
+void azn_destroy(void *h) {
+    delete (SearchN *)h;                                  // the virtual destructor frees the right class
+}
+
+// The largest number of simulations a tree has room for.
+int azn_max_simulations() {
+    return MAX_NODES_N - 2;                               // the root, plus at most one new node per simulation
+}
+
+// New trees from the root positions.
+int azn_set_roots(void *h, const float *r, float *o, uint8_t *m) {
+    ((SearchN *)h)->set_roots(r, o, m);                   // hand it to the class for this board size
+    return 0;                                             // no errors
+}
+
+// Priors for the roots.
+int azn_expand_roots(void *h, const float *p) {
+    ((SearchN *)h)->expand_roots(p);                      // hand it to the class for this board size
+    return 0;                                             // no errors
+}
+
+// SELECT in every tree; returns 1 if a tree ran out of room.
+int azn_select(void *h, float *o, uint8_t *m, uint8_t *t) {
+    return ((SearchN *)h)->select(o, m, t);               // hand it to the class for this board size
+}
+
+// EXPAND + BACKUP in every tree.
+int azn_backup(void *h, const float *p, const float *v) {
+    ((SearchN *)h)->backup(p, v);                         // hand it to the class for this board size
+    return 0;                                             // no errors
+}
+
+// The answer: the visit count of every root action.
+int azn_visits(void *h, float *out) {
+    ((SearchN *)h)->visits(out);                          // hand it to the class for this board size
+    return 0;                                             // no errors
+}
 
 } // end of extern "C"
