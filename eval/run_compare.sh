@@ -52,6 +52,10 @@ echo "AlphaZero training time: $(tail -1 "$AZ/log.csv" | cut -d, -f2) s"
 cp "$TD/elo.csv" "$RUN/elo_$(basename "$TD").csv"
 # The same for AlphaZero's Elo table
 cp "$AZ/elo.csv" "$RUN/elo_$(basename "$AZ").csv"
+# Both training logs too, so the page can put the two agents' speed and losses on the same axes
+cp "$TD/log.csv" "$RUN/log_$(basename "$TD").csv"
+# The same for AlphaZero's log
+cp "$AZ/log.csv" "$RUN/log_$(basename "$AZ").csv"
 # Redraw WarpZero's own graph page, which now has Elo curves too (a failure here must not fail the job)
 "$PY" eval/report.py "$TD" || echo "report failed"
 # The same for AlphaZero's own graph page

@@ -95,15 +95,21 @@ def points(xs, ys):
 
 
 def find_runs(folder):
-    """The training runs under a folder: the folder itself, or its sub-folders that have a log.csv."""
-    if os.path.exists(os.path.join(folder, "log.csv")):           # the folder is one run
-        return [(os.path.basename(folder.rstrip("/")), folder)]   # named after itself
+    """The training logs under a folder, as (label, path to log.csv):
+    the folder's own log.csv, its sub-folders' log.csv, and log_<name>.csv files copied in by a comparison job."""
+    own = os.path.join(folder, "log.csv")       # the folder's own log
 
-    runs = []                                   # (label, path) of every sub-run
+    if os.path.exists(own):                     # the folder is one run
+        return [(os.path.basename(folder.rstrip("/")), own)]   # named after itself
+
+    runs = []                                   # (label, log path) of every run found
 
     for path in sorted(glob.glob(os.path.join(folder, "*", "log.csv"))):   # every sub-folder with a log
-        run = os.path.dirname(path)             # the sub-folder
-        runs.append((os.path.basename(run), run))   # named after the sub-folder
+        runs.append((os.path.basename(os.path.dirname(path)), path))        # named after the sub-folder
+
+    for path in sorted(glob.glob(os.path.join(folder, "log_*.csv"))):      # logs copied in by a comparison job
+        label = os.path.basename(path)[len("log_"):-len(".csv")]           # the name between log_ and .csv
+        runs.append((label, path))              # one run each
 
     return runs                                 # in name order
 
@@ -112,8 +118,11 @@ def find_elo_tables(folder, runs):
     """Elo tables: each run's own elo.csv, plus any elo_<name>.csv copied into the folder."""
     tables = []                                 # (label, path) of every table
 
-    for label, run in runs:                     # every training run
-        path = os.path.join(run, "elo.csv")     # its own ratings, if it was rated
+    for label, log_path in runs:                # every training run
+        if os.path.basename(log_path) != "log.csv":   # a copied log, not a run folder
+            continue                            # its Elo table is found below, as elo_<name>.csv
+
+        path = os.path.join(os.path.dirname(log_path), "elo.csv")   # the run's own ratings, if it was rated
 
         if os.path.exists(path):                # it was
             tables.append((label, path))        # one line, named after the run
@@ -140,8 +149,8 @@ def training_charts(runs):
     for name, title, y_label, smoothed in specs:   # every chart
         lines = []                              # one line per run
 
-        for label, run in runs:                 # every run
-            rows = read_csv(os.path.join(run, "log.csv"))   # its training log
+        for label, log_path in runs:            # every run
+            rows = read_csv(log_path)           # its training log
             minutes = column(rows, "seconds", 1 / 60)       # training time in minutes
             ys = column(rows, name)             # the column to draw
 
