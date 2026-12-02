@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "interface"))             # so "from
 sys.path.insert(0, os.path.join(HERE, "..", "eval"))                  # so "from match import ..." works
 
 from az import BatchedSearch                         # the batched search (trees on the CPU, network on the GPU)
+from az_gpu import GpuBatchedSearch                  # the same search with the trees on the GPU too (--gpu-search)
 from env import OthelloEnv                           # the game environment
 from net import OthelloNet, count_parameters         # the shared network
 from match import NetAgent, RandomAgent, play_match  # for measuring strength against a random player
@@ -65,6 +66,8 @@ def parse_args():
     p.add_argument("--eval-games", type=int, default=1024, help="games per strength check")                # size of each check
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="cuda or cpu")   # where the network runs
     p.add_argument("--seed", type=int, default=759, help="random seed")                                    # repeatable runs
+    p.add_argument("--gpu-search", action="store_true",
+                   help="keep the search trees and the games on the GPU (az_gpu.cu; 8x8 only)")             # Jeffrey's GPU search
     p.add_argument("--out", default="results/alphazero", help="folder for the log and the checkpoints")    # where results go
     p.add_argument("--resume", default="", help="checkpoint file to continue from")                        # continue in a new job
     return p.parse_args()                                                                                  # the options as an object
@@ -127,14 +130,19 @@ def main():
         print(f"resumed from {args.resume} at update {state['update']}")   # say where we are
 
     G = args.games                                                   # short name
-    env = OthelloEnv(G, "cpu", board_size=args.board_size)           # the games live on the CPU, next to the search trees
+    if args.gpu_search and args.board_size != 8:                     # the GPU search is the 8 x 8 bitboard one
+        raise SystemExit("--gpu-search supports --board-size 8 only")
+    games_on = device if args.gpu_search else torch.device("cpu")   # the games live next to the search trees
+    env = OthelloEnv(G, games_on, board_size=args.board_size)        # the game environment
     env.reset()                                                      # every game at the start position
-    search = BatchedSearch(net, G, args.sims, device, board_size=args.board_size)   # one search tree per game
+    Search = GpuBatchedSearch if args.gpu_search else BatchedSearch  # trees on the GPU, or on the CPU
+    search = Search(net, G, args.sims, device, board_size=args.board_size)   # one search tree per game
     buffer = ReplayBuffer(args.buffer, args.board_size)              # finished positions with their targets
     f_pos = forward_flops(args.channels, args.blocks, args.board_size)   # FLOPs of one forward pass on one position
     ply = torch.zeros(G, dtype=torch.long)                           # moves played so far in each game
     history = [[] for _ in range(G)]                                 # per game: (obs, mask, pi, side) of every position so far
-    print(f"{G} games x {args.sims} simulations per move on {device} | network {count_parameters(net):,} weights")   # the setup
+    print(f"{G} games x {args.sims} simulations per move on {device} | network {count_parameters(net):,} weights | "
+          f"search: {'az_gpu.cu (trees next to the network)' if args.gpu_search else 'az_lib.cpp (trees on the CPU)'}")   # the setup
 
     log_path = os.path.join(args.out, "log.csv")                     # one line per move step goes here
     new_log = not (args.resume and os.path.exists(log_path))         # start a fresh log unless we are continuing
@@ -159,8 +167,12 @@ def main():
         # ---- 2. PLAY: sampled early in the game, most-visited move later ----
         sampled = torch.multinomial(pi, 1).squeeze(1)                # a move drawn in proportion to the visits
         greedy = pi.argmax(dim=1)                                    # the most-visited move
-        actions = torch.where(ply < args.temp_moves, sampled, greedy)   # which of the two each game uses
-        obs_now, mask_now, side_now = env.obs.clone(), env.mask.bool().clone(), env.side.clone()   # remember the position
+        actions = torch.where((ply < args.temp_moves).to(pi.device), sampled, greedy)   # which of the two each game uses
+        # remember the position as CPU copies: one copy per move from the GPU (or the same copy .clone() made on the CPU)
+        obs_now = env.obs.to("cpu", copy=True)                       # the positions
+        mask_now = env.mask.bool().to("cpu", copy=True)              # their legal actions
+        side_now = env.side.to("cpu", copy=True)                     # who was to move
+        pi = pi.cpu()                                                # the search targets, next to the positions
         for i in range(G):                                           # every game
             history[i].append((obs_now[i], mask_now[i], pi[i], int(side_now[i])))   # remember its position and target
         env.step(actions)                                            # play the moves
@@ -168,9 +180,10 @@ def main():
 
         # ---- label finished games and put them in the buffer ----
         finished = 0                                                 # games that ended on this step
-        for i in torch.nonzero(env.done).flatten().tolist():         # every game that just ended
+        done_now, reward_now = env.done.cpu(), env.reward.cpu()      # which games ended and how (one read per move)
+        for i in torch.nonzero(done_now).flatten().tolist():         # every game that just ended
             last_mover = int(side_now[i])                            # who made the final move
-            result = float(env.reward[i])                            # final result, seen by that player
+            result = float(reward_now[i])                            # final result, seen by that player
             obs_g = torch.stack([h[0] for h in history[i]])          # every position of the game
             mask_g = torch.stack([h[1] for h in history[i]])         # their legal actions
             pi_g = torch.stack([h[2] for h in history[i]])           # their search targets
