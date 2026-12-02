@@ -314,13 +314,101 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", dra
 """
 
 
+# The index page: one row per run folder that has a graph page
+INDEX = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Runs</title>
+<style>
+/* the same light and dark tokens as the graph pages */
+:root { --bg: #f5f7f6; --panel: #ffffff; --fg: #18201c; --muted: #58635e; --line: #d9e1dc; --link: #1f7a5c; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #111614; --panel: #19201d; --fg: #e5ece8; --muted: #9aa6a0; --line: #2b3531; --link: #4fc39a; color-scheme: dark } }
+:root[data-theme="dark"] { --bg: #111614; --panel: #19201d; --fg: #e5ece8; --muted: #9aa6a0; --line: #2b3531; --link: #4fc39a; color-scheme: dark }
+body { margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--fg);
+       font: 14px/1.5 "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif; }
+main { max-width: 1000px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 16px; margin: 24px 0 8px; }
+.sub { color: var(--muted); margin: 0 0 8px; font-size: 13px; }
+a { color: var(--link); }
+table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+th, td { text-align: left; padding: 6px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+td.g { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Runs</h1>
+  <p class="sub">Every job folder with a graph page, grouped by job kind. The written results are in the project README.</p>
+__GROUPS__
+</main>
+</body>
+</html>
+"""
+
+
+def graph_titles(page_path):
+    """The chart titles written into a results.html, read back from its data."""
+    with open(page_path) as fh:                 # read the page
+        text = fh.read()                        # as text
+
+    start = text.find("const CHARTS = ")         # the data line
+    end = text.find(";", start)                 # ends at the first semicolon
+    charts = json.loads(text[start + len("const CHARTS = "):end])   # back into Python
+
+    return [c["title"] for c in charts]         # the titles in page order
+
+
+def write_index(runs_folder):
+    """Write runs/index.html: a table of every job folder that has a results.html, grouped by kind."""
+    groups = {}                                 # kind -> list of (folder name, titles)
+
+    for name in sorted(os.listdir(runs_folder)):   # every entry of the runs folder
+        page = os.path.join(runs_folder, name, "results.html")   # its graph page, if any
+
+        if not os.path.exists(page):            # no page: nothing to list
+            continue                            # skip it
+
+        kind = name.rsplit("_", 1)[0]           # the part before the job id
+        groups.setdefault(kind, []).append((name, graph_titles(page)))   # under its kind
+
+    sections = []                               # one HTML section per kind
+
+    for kind in sorted(groups):                 # kinds in name order
+        rows = []                               # one row per folder
+
+        for name, titles in groups[kind]:       # every folder of this kind
+            link = f'<a href="{name}/results.html">{name}</a>'   # link to its page
+            rows.append(f"<tr><td>{link}</td><td class=\"g\">{', '.join(titles)}</td></tr>")
+
+        table = "<table><tr><th>Run</th><th>Graphs</th></tr>" + "".join(rows) + "</table>"   # the table
+        sections.append(f"<h2>{kind} ({len(rows)})</h2>\n{table}")   # with a heading
+
+    out_path = os.path.join(runs_folder, "index.html")   # the index lives in the runs folder
+
+    with open(out_path, "w") as fh:             # write it
+        fh.write(INDEX.replace("__GROUPS__", "\n".join(sections)))   # with the sections filled in
+
+    print(f"wrote {out_path} ({sum(len(g) for g in groups.values())} runs)")   # say what was written
+
+
 def main():
     p = argparse.ArgumentParser(description="Write a page of graphs into a run folder")   # the option reader
     p.add_argument("folder", help="a run folder (log.csv inside) or a job folder with sub-runs")   # what to draw
     p.add_argument("--title", default="", help="page title (default: the folder name)")   # optional title
+    p.add_argument("--index", action="store_true", help="instead: write index.html listing every run page in the folder")
     args = p.parse_args()                       # read the options
 
     folder = args.folder.rstrip("/")            # without a trailing slash
+
+    if args.index:                              # the index of all runs, not one run's graphs
+        write_index(folder)                     # write it
+        return                                  # done
+
     runs = find_runs(folder)                    # the training runs in it
 
     charts = []                                 # every chart the page will show

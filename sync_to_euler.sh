@@ -27,6 +27,8 @@ if [ "$1" = "pull" ] || [ "$1" = "pull-all" ]; then
     rsync -az --partial $SKIP "$HOST:$DEST/runs/" runs/
     # Say what happened
     echo "Pulled results from $HOST:$DEST/runs/ $([ -n "$SKIP" ] && echo "(checkpoints left on Euler)")"
+    # Rebuild runs/index.html, the list of every run that has a graph page
+    python3 eval/report.py --index runs
     # Nothing else to do
     exit 0
 fi
