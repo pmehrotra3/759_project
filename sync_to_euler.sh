@@ -22,7 +22,8 @@ if [ "$1" = "pull" ] || [ "$1" = "pull-all" ]; then
     # Checkpoints are skipped unless asked for: they are gigabytes, and Euler's login
     # node drops long transfers. The logs, Elo tables and job outputs are a few megabytes.
     SKIP=$([ "$1" = "pull" ] && echo "--exclude=*.pt" || true)
-    # Copy the result files from Euler into the local runs folder (--partial keeps half-copied files for a retry)
+    # Copy the result files from Euler into the local runs folder
+    # (--partial keeps half-copied files, so a retry can carry on)
     rsync -az --partial $SKIP "$HOST:$DEST/runs/" runs/
     # Say what happened
     echo "Pulled results from $HOST:$DEST/runs/ $([ -n "$SKIP" ] && echo "(checkpoints left on Euler)")"

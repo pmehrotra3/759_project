@@ -18,7 +18,8 @@ import sys     # to find the interface folder
 
 import torch   # tensors
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "interface"))   # so "from env import ..." works
+# Add the interface folder to the import path, so "from env import ..." works
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "interface"))
 
 from env import OthelloEnv              # the game environment
 from net import masked_log_probs        # turns network scores into legal-only probabilities
@@ -29,7 +30,8 @@ class RandomAgent:
     """Plays a legal action chosen uniformly at random."""
 
     def __call__(self, obs, mask):
-        return torch.multinomial(mask.float(), 1).squeeze(1)       # every legal action is equally likely
+        # Every legal action is equally likely; one draw per position
+        return torch.multinomial(mask.float(), 1).squeeze(1)
 
 
 class NetAgent:
@@ -37,18 +39,23 @@ class NetAgent:
 
     def __init__(self, net, greedy=True):
         self.net = net                                             # the policy/value network
-        self.greedy = greedy                                       # True: always the most likely action; False: sample
+        # True: always the most likely action; False: sample one from the policy
+        self.greedy = greedy
 
     @torch.no_grad()                                               # playing only, no learning
     def __call__(self, obs, mask):
         was_training = self.net.training                           # remember the mode the network was in
-        self.net.eval()                                            # use the stored normalisation statistics while playing
+        self.net.eval()                                            # use the stored normalisation statistics
         logits, _ = self.net(obs)                                  # one forward pass
         self.net.train(was_training)                               # put the mode back
+
         log_probs = masked_log_probs(logits, mask)                 # illegal actions get probability 0
+
         if self.greedy:                                            # strongest play
             return log_probs.argmax(dim=1)                         # the most likely legal action
-        return torch.multinomial(log_probs.exp(), 1).squeeze(1)    # or draw one at random from the policy
+
+        # Otherwise draw one action at random from the policy
+        return torch.multinomial(log_probs.exp(), 1).squeeze(1)
 
 
 class OnePlyAgent:
@@ -63,9 +70,10 @@ class OnePlyAgent:
     def __call__(self, obs, mask):
         was_training = self.net.training                           # remember the network's mode
         self.net.eval()                                            # use the stored normalisation statistics
-        q = one_ply_q(self.net, obs, mask)                         # value of every legal move for the player to move
+        q = one_ply_q(self.net, obs, mask)                         # value of every legal move for the mover
         self.net.train(was_training)                               # put the mode back
-        return q.argmax(dim=1)                                     # the best one (illegal moves are minus infinity)
+
+        return q.argmax(dim=1)                                     # the best one (illegal moves are -inf)
 
 
 @torch.no_grad()                                                   # playing only, no learning
@@ -81,33 +89,52 @@ def play_match(agent_a, agent_b, num_games, device, max_steps=600, random_plies=
     Returns a dict with wins, draws, losses (from A's point of view) and score
     (wins + half the draws, divided by the number of games).
     """
-    env = OthelloEnv(num_games, device, board_size=board_size)     # one slot per game, on the chosen board size
+    env = OthelloEnv(num_games, device, board_size=board_size)     # one slot per game, on the chosen board
     env.reset()                                                    # every game at the start position
-    a_colour = (torch.arange(num_games, device=env.device) % 2).to(torch.int32)   # A's colour per game: 0 = black, 1 = white
-    result = torch.zeros(num_games, device=env.device)             # A's result in each game, filled in when it ends
-    finished = torch.zeros(num_games, dtype=torch.bool, device=env.device)   # which games have ended
+
+    # A's colour in each game: 0 = black (even games), 1 = white (odd games)
+    a_colour = (torch.arange(num_games, device=env.device) % 2).to(torch.int32)
+    result = torch.zeros(num_games, device=env.device)             # A's result in each game, set when it ends
+    # Which games have ended (a game is counted the first time it ends)
+    finished = torch.zeros(num_games, dtype=torch.bool, device=env.device)
     opening = RandomAgent()                                        # plays the random opening moves
-    for step in range(max_steps):                                  # a 12 x 12 game lasts at most ~300 steps; this is a safety limit
-        mover = env.side.clone()                                   # who is to move in each game, before the step
+
+    # A 12 x 12 game lasts at most ~300 steps; max_steps is a safety limit
+    for step in range(max_steps):
+        mover = env.side.clone()                                   # who is to move in each game
         a_turn = mover == a_colour                                 # games where it is A's turn
-        actions = torch.zeros(num_games, dtype=torch.int64, device=env.device)   # the action for every game (filled in below)
+        # The action for every game, filled in below
+        actions = torch.zeros(num_games, dtype=torch.int64, device=env.device)
+
         if step < random_plies:                                    # still in the random opening
             actions = opening(env.obs, env.mask)                   # every game gets a random legal move
         else:                                                      # the agents play
             if a_turn.any():                                       # A has at least one position to play
-                actions[a_turn] = agent_a(env.obs[a_turn], env.mask[a_turn])   # A sees only its own positions
+                # A sees only its own positions
+                actions[a_turn] = agent_a(env.obs[a_turn], env.mask[a_turn])
+
             if (~a_turn).any():                                    # B has at least one position to play
-                actions[~a_turn] = agent_b(env.obs[~a_turn], env.mask[~a_turn])   # B sees only its own positions
+                # B sees only its own positions
+                actions[~a_turn] = agent_b(env.obs[~a_turn], env.mask[~a_turn])
+
         env.step(actions)                                          # play all the actions
+
         ended = env.done & ~finished                               # games that ended now for the first time
-        a_reward = torch.where(a_turn, env.reward, -env.reward)    # the reward is seen by the mover; flip it if B moved
+        # The mover sees the reward; flip it in the games where B moved
+        a_reward = torch.where(a_turn, env.reward, -env.reward)
         result[ended] = a_reward[ended]                            # store A's result
-        finished |= ended                                          # mark them finished (a slot restarts, but we ignore the replay)
+        # Mark them finished (a finished slot restarts, but we ignore the replay)
+        finished |= ended
+
         if bool(finished.all()):                                   # every game has ended once
             break                                                  # done
+
     wins = int((result[finished] > 0).sum())                       # games A won
     draws = int((result[finished] == 0).sum())                     # drawn games
     losses = int((result[finished] < 0).sum())                     # games A lost
-    games = max(int(finished.sum()), 1)                            # games counted (never 0, to keep the division safe)
-    return {"wins": wins, "draws": draws, "losses": losses, "games": games,   # the counts
-            "score": (wins + 0.5 * draws) / games}                 # 1.0 = won everything, 0.5 = even
+    # Games counted (never 0, so the division below is safe)
+    games = max(int(finished.sum()), 1)
+    score = (wins + 0.5 * draws) / games                           # 1.0 = won everything, 0.5 = even
+
+    # The counts and the score, from A's point of view
+    return {"wins": wins, "draws": draws, "losses": losses, "games": games, "score": score}

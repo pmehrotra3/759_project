@@ -41,7 +41,8 @@ make clean && make test_rules test_env run_games libothello_env.so
 "$HOME/envs/warpzero/bin/python" test_net.py
 # Test 5: the bridge: CUDA kernels writing straight into PyTorch tensors
 "$HOME/envs/warpzero/bin/python" test_bridge.py
-# Test 6: the S x S engine (bigger boards): same games as the bitboard engine on 8 x 8, GPU == CPU on every size
+# Test 6: the S x S engine (bigger boards): same games as the bitboard engine on 8 x 8,
+#         GPU == CPU on every size
 "$HOME/envs/warpzero/bin/python" test_env_n.py
 # Test 7: the S x S search: same visit counts as Jeffrey's search on 8 x 8, sane on 10 x 10 and 12 x 12
 make -C ../alphazero libaz.so

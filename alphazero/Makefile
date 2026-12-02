@@ -24,26 +24,31 @@ HEADERS = mcts.cuh mcts_n.cuh fake_net.cuh rules_extra.cuh ../interface/env.cuh 
 
 # The shared library for Python
 libaz.so: az_lib.cpp $(HEADERS)
+# Compile with OpenMP into a position-independent shared library, under a temporary name
 	$(CXX) $(FLAGS) $(OPENMP) -shared -fPIC az_lib.cpp -o libaz.so.tmp
 	# swap the new library in with one rename: programs already running keep the old file and are not disturbed
 	mv -f libaz.so.tmp libaz.so
 
 # The GPU search library for Python (needs nvcc, so build this on Euler)
 libaz_gpu.so: az_gpu.cu $(HEADERS)
+# Compile the kernels and the host code with nvcc, under a temporary name
 	$(NVCC) $(NVFLAGS) -shared -Xcompiler -fPIC az_gpu.cu -o libaz_gpu.so.tmp
 	# swap the new library in with one rename, as for libaz.so
 	mv -f libaz_gpu.so.tmp libaz_gpu.so
 
 # The same library with only its CPU path (builds on any machine; -x c++ reads the .cu file as C++)
 libaz_gpu_cpu.so: az_gpu.cu $(HEADERS)
+# Compile with g++: the kernels are skipped, the azg_* functions keep their CPU loops
 	$(CXX) $(FLAGS) -x c++ -shared -fPIC az_gpu.cu -o libaz_gpu_cpu.so
 
 # Jeffrey's single-game search test (uses the fake network)
 test_mcts: test_mcts.cpp $(HEADERS)
+# A plain program, no OpenMP needed
 	$(CXX) $(FLAGS) test_mcts.cpp -o test_mcts
 
 # Delete what was built
 clean:
+# The two libraries, the test program and the CPU-only library
 	rm -f libaz.so test_mcts libaz_gpu.so libaz_gpu_cpu.so
 
 # These names are commands, not files

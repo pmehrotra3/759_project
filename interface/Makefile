@@ -58,7 +58,8 @@ bench_throughput: bench_throughput.cu random_player.cuh env.cuh rules.cuh othell
 
 # Delete the compiled programs and libraries
 clean:
-	rm -f run_games play test_rules test_rules_cpu test_env test_env_cpu bench_throughput libothello_env.so libothello_env_cpu.so
+	rm -f run_games play test_rules test_rules_cpu test_env test_env_cpu bench_throughput \
+	      libothello_env.so libothello_env_cpu.so
 
 # These names are commands, not files
 .PHONY: all clean

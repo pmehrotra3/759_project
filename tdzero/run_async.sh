@@ -2,7 +2,8 @@
 # Slurm job: asynchronous WarpZero (tdzero/train_async.py) on four GPUs.
 # Measures how many optimizer steps per second the learner gets when actors play
 # non-stop on other GPUs, for 1, 2 and 4 GPUs, 8 minutes each (12 x 12 recipe).
-# Submit from the project root with:  sbatch tdzero/run_async.sh [extra options for train_async.py]
+# Submit from the project root with:
+#   sbatch tdzero/run_async.sh [extra options for train_async.py]
 
 # Name shown in the queue
 #SBATCH --job-name=tdzero_async
@@ -14,7 +15,8 @@
 #SBATCH --cpus-per-task=8
 # Stop the job if it runs longer than 40 minutes
 #SBATCH --time=00:40:00
-# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+# Write everything the job prints into runs/, named with the job number
+# (moved into the job folder at the end)
 #SBATCH --output=runs/async_%j.out
 
 # Stop at the first command that fails, also inside a pipe
@@ -37,10 +39,13 @@ make -C interface libothello_env.so
 BASE="--board-size 12 --lr-decay --amp --time-limit 8 --eval-every 100000"
 # Run one setting, keeping only its summary lines, labelled
 run() {
-    # The first argument is the label, the rest are options
-    label="$1"; shift
+    # The first argument is the label
+    label="$1"
+    # The rest are options
+    shift
     "$PY" -u tdzero/train_async.py $BASE --out "$RUN/$label" "$@" \
-        | grep --line-buffered -E "steps/s|average speed|optimizer steps:|Error|error|Traceback" | sed -u "s/^/${label}: /"
+        | grep --line-buffered -E "steps/s|average speed|optimizer steps:|Error|error|Traceback" \
+        | sed -u "s/^/${label}: /"
 }
 # 1 GPU: actor and learner share it
 run g1 --learner-gpu 0 --actor-gpus 0 "$@"
@@ -50,4 +55,5 @@ run g2 --learner-gpu 0 --actor-gpus 1 "$@"
 run g4 --learner-gpu 0 --actor-gpus 1,2,3 "$@"
 # Draw the graphs of this job into its folder (a failure here must not fail the job)
 "$PY" eval/report.py "$RUN" || echo "report failed"
+# Reached only if no run crashed
 echo "ASYNC DONE"

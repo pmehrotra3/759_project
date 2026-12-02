@@ -70,6 +70,7 @@ HD void env_write_outputs(const Board &b, float *obs, uint8_t *mask) {
     uint64_t me    = (b.side == 0) ? b.black : b.white;   // discs of the player to move
     uint64_t opp   = (b.side == 0) ? b.white : b.black;   // discs of the other player
     uint64_t legal = legal_moves(me, opp);                // squares the player to move can play
+
     for (int sq = 0; sq < 64; sq++) {                     // go through all 64 squares
         float m = (float)((me    >> sq) & 1);             // 1 if my disc is on this square
         float o = (float)((opp   >> sq) & 1);             // 1 if their disc is on this square
@@ -79,7 +80,9 @@ HD void env_write_outputs(const Board &b, float *obs, uint8_t *mask) {
         obs[128 + sq] = l;                                // plane 2: my legal moves
         mask[sq]      = (uint8_t)((legal >> sq) & 1);     // the same legal bit, as the action mask
     }
-    mask[PASS_ACTION] = (legal == 0) ? 1 : 0;             // pass is allowed only when there is no legal square
+
+    // Pass is allowed only when there is no legal square
+    mask[PASS_ACTION] = (legal == 0) ? 1 : 0;
 }
 
 // Put game i at the start position and write its outputs.
@@ -90,7 +93,9 @@ HD void env_reset_one(const EnvArrays &e, int i) {
     e.side[i]   = b.side;                                 // store who is to move
     e.reward[i] = 0.0f;                                   // nothing has finished yet
     e.status[i] = 0;                                      // nothing has happened yet
-    env_write_outputs(b, e.obs + (size_t)i * OBS_SIZE, e.mask + (size_t)i * MASK_SIZE);   // obs and mask rows of game i
+
+    // The obs and mask rows of game i
+    env_write_outputs(b, e.obs + (size_t)i * OBS_SIZE, e.mask + (size_t)i * MASK_SIZE);
 }
 
 // Move game i forward by one action.
@@ -103,10 +108,18 @@ HD void env_step_one(const EnvArrays &e, int i, int action) {
 
     // ---- make sure the action is legal, so a bad action can never corrupt a board ----
     uint64_t legal = legal_now(b);                        // squares the player to move can play
-    bool ok = (legal == 0) ? (action == PASS_ACTION)      // no legal square: only a pass is allowed
-                           : (action >= 0 && action < 64 && ((legal >> action) & 1));   // otherwise it must be a legal square
+    bool ok;                                              // is the given action allowed?
+    if (legal == 0) {                                     // no legal square
+        ok = (action == PASS_ACTION);                     // only a pass is allowed
+    } else {                                              // there are legal squares
+        ok = (action >= 0 && action < 64 && ((legal >> action) & 1));   // it must be one of them
+    }
     if (!ok) {                                            // the action was not legal
-        action = (legal == 0) ? PASS_ACTION : lowest_bit(legal);   // play pass, or the first legal square, instead
+        if (legal == 0) {                                 // nothing to play
+            action = PASS_ACTION;                         // play pass instead
+        } else {                                          // there is something to play
+            action = lowest_bit(legal);                   // play the first legal square instead
+        }
         status |= STATUS_ILLEGAL;                         // and report it so the caller can notice
     }
 
@@ -116,9 +129,11 @@ HD void env_step_one(const EnvArrays &e, int i, int action) {
 
     // ---- if the game is over: record the result and start a new game ----
     if (is_game_over(b)) {                                // neither player can move any more
-        reward = -result_for_side_to_move(b);             // the mover is now the OTHER player, so flip the sign
+        // The mover is now the OTHER player, so flip the sign
+        reward = -result_for_side_to_move(b);
         status |= STATUS_DONE;                            // tell the caller this game finished
-        b = start_position();                             // restart straight away so this slot keeps producing games
+        // Restart straight away so this slot keeps producing games
+        b = start_position();
     }
 
     // ---- store the new state and the outputs for the next forward pass ----
@@ -127,7 +142,8 @@ HD void env_step_one(const EnvArrays &e, int i, int action) {
     e.side[i]   = b.side;                                 // store who is to move
     e.reward[i] = reward;                                 // store the result (0 if still playing)
     e.status[i] = status;                                 // store the flags
-    env_write_outputs(b, e.obs + (size_t)i * OBS_SIZE, e.mask + (size_t)i * MASK_SIZE);   // obs and mask rows of game i
+    // The obs and mask rows of game i
+    env_write_outputs(b, e.obs + (size_t)i * OBS_SIZE, e.mask + (size_t)i * MASK_SIZE);
 }
 
 // ---------------------------------------------------------------------------
@@ -139,14 +155,20 @@ HD void env_step_one(const EnvArrays &e, int i, int action) {
 
 // Restart every game. All pointers in e must be CPU memory.
 static inline void env_reset_cpu(const EnvArrays &e) {
-    #pragma omp parallel for schedule(static)             // with OpenMP: split the games over the CPU threads (games never touch each other)
-    for (int i = 0; i < e.n; i++) env_reset_one(e, i);    // one game after another on each thread
+    // With OpenMP: split the games over the CPU threads (games never touch each other)
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < e.n; i++) {                       // one game after another on each thread
+        env_reset_one(e, i);                              // restart it
+    }
 }
 
 // Step every game by its action. All pointers must be CPU memory.
 static inline void env_step_cpu(const EnvArrays &e, const int32_t *actions) {
-    #pragma omp parallel for schedule(static)             // with OpenMP: split the games over the CPU threads (games never touch each other)
-    for (int i = 0; i < e.n; i++) env_step_one(e, i, actions[i]);   // one game after another on each thread
+    // With OpenMP: split the games over the CPU threads (games never touch each other)
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < e.n; i++) {                       // one game after another on each thread
+        env_step_one(e, i, actions[i]);                   // step it
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -160,26 +182,32 @@ static inline void env_step_cpu(const EnvArrays &e, const int32_t *actions) {
 // Kernel: thread i restarts game i.
 __global__ void env_reset_kernel(EnvArrays e) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;        // which game this thread owns
-    if (i < e.n) env_reset_one(e, i);                     // restart it (threads past the end do nothing)
+    if (i < e.n) {                                        // threads past the end do nothing
+        env_reset_one(e, i);                              // restart it
+    }
 }
 
 // Kernel: thread i moves game i forward by actions[i].
 __global__ void env_step_kernel(EnvArrays e, const int32_t *actions) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;        // which game this thread owns
-    if (i < e.n) env_step_one(e, i, actions[i]);          // step it (threads past the end do nothing)
+    if (i < e.n) {                                        // threads past the end do nothing
+        env_step_one(e, i, actions[i]);                   // step it
+    }
 }
 
 // Restart every game on the GPU. All pointers in e must be GPU memory.
 // The call returns as soon as the kernel is queued on 'stream' (0 = the default stream).
 static inline void env_reset_gpu(const EnvArrays &e, cudaStream_t stream = 0) {
-    int blocks = (e.n + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;   // enough blocks to cover every game
+    // Enough blocks to cover every game
+    int blocks = (e.n + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;
     env_reset_kernel<<<blocks, ENV_THREADS_PER_BLOCK, 0, stream>>>(e);        // one thread per game
 }
 
 // Step every game on the GPU. All pointers, including actions, must be GPU memory.
 // The call returns as soon as the kernel is queued on 'stream' (0 = the default stream).
 static inline void env_step_gpu(const EnvArrays &e, const int32_t *actions, cudaStream_t stream = 0) {
-    int blocks = (e.n + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;   // enough blocks to cover every game
+    // Enough blocks to cover every game
+    int blocks = (e.n + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;
     env_step_kernel<<<blocks, ENV_THREADS_PER_BLOCK, 0, stream>>>(e, actions);   // one thread per game
 }
 #endif // end of the GPU-only block

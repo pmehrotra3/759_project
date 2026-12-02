@@ -32,8 +32,9 @@ mkdir -p "$RUN"
 trap 'mv -f "runs/ladder_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 # Load the CUDA compiler (only needed to build the environment library)
 module load nvidia/cuda/13.0.0
-# Build the environment library and the search library that Python loads
+# Build the environment library that Python loads
 make -C interface libothello_env.so
+# Build the AlphaZero search library (needed when --sims is passed)
 make -C alphazero libaz.so
 # Our side uses a few cores; the rest are left for the Edax programs
 export OMP_NUM_THREADS=4

@@ -16,7 +16,8 @@
 #SBATCH --cpus-per-task=2
 # Stop the job if it runs longer than 42 minutes
 #SBATCH --time=00:42:00
-# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+# Write everything the job prints into runs/, named with the job number
+# (moved into the job folder at the end)
 #SBATCH --output=runs/sweep_%j.out
 
 # Stop at the first command that fails
@@ -41,9 +42,11 @@ make -C interface libothello_env.so
 "$PY" tdzero/test_targets.py | tail -1
 # One training run per argument
 for spec in "$@"; do
-    # The part before "=" names the run, the part after it is passed to train.py
+    # The part before "=" names the run
     label="${spec%%=*}"
+    # The part after it is passed to train.py
     opts="${spec#*=}"
+    # Show which run is starting
     echo "=== $label: $opts"
     # Same settings for every run apart from $opts; a strength check about every 100 updates
     "$PY" -u tdzero/train.py --games 4096 --rollout 8 --updates 100000 --eval-every 100 \
@@ -52,4 +55,5 @@ for spec in "$@"; do
 done
 # Draw the graphs of this job into its folder (a failure here must not fail the job)
 "$PY" eval/report.py "$RUN" || echo "report failed"
+# Reached only if no run crashed
 echo "SWEEP DONE"

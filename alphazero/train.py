@@ -47,30 +47,62 @@ from flops import forward_flops                      # FLOPs of one forward pass
 def parse_args():
     """Read the command-line options."""
     p = argparse.ArgumentParser(description="AlphaZero baseline: self-play with tree search")   # the option reader
-    p.add_argument("--games", type=int, default=512, help="games played (and searched) side by side")     # batch of games
-    p.add_argument("--sims", type=int, default=32, help="search simulations per move")                     # search size
-    p.add_argument("--temp-moves", type=int, default=12, help="moves per game that are sampled from pi (then: best move)")   # variety
-    p.add_argument("--buffer", type=int, default=200000, help="replay buffer size in positions")            # memory of past games
-    p.add_argument("--min-buffer", type=int, default=20000, help="positions needed before learning starts")  # warm-up
-    p.add_argument("--batch", type=int, default=1024, help="positions per gradient step")                  # batch size
-    p.add_argument("--train-steps", type=int, default=1, help="gradient steps per move step")             # learning per move
-    p.add_argument("--lr", type=float, default=1e-3, help="learning rate")                                 # optimiser step size
-    p.add_argument("--lr-decay", action="store_true", help="lower the learning rate linearly to 10%% by the end of the run (as WarpZero v2 does)")   # same trick as WarpZero
-    p.add_argument("--weight-decay", type=float, default=1e-4, help="L2 penalty on the weights")           # as in AlphaZero
-    p.add_argument("--channels", type=int, default=64, help="width of the network")                        # same default as WarpZero
-    p.add_argument("--blocks", type=int, default=4, help="number of residual blocks")                      # same default as WarpZero
-    p.add_argument("--board-size", type=int, default=8, help="squares along one side of the board (6, 8, 10 or 12)")   # longer games on bigger boards
-    p.add_argument("--max-moves", type=int, default=0, help="stop after this many self-play move steps (0 = no limit)")   # length of the run
-    p.add_argument("--time-limit", type=float, default=30, help="stop cleanly after this many minutes (0 = no limit)")   # for 45-minute jobs
-    p.add_argument("--eval-every", type=float, default=60, help="seconds of training between strength checks and checkpoints")   # by time, so it suits slow and fast runs
-    p.add_argument("--eval-games", type=int, default=1024, help="games per strength check")                # size of each check
-    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="cuda or cpu")   # where the network runs
-    p.add_argument("--seed", type=int, default=759, help="random seed")                                    # repeatable runs
+
+    # batch of games
+    p.add_argument("--games", type=int, default=512, help="games played (and searched) side by side")
+    # search size
+    p.add_argument("--sims", type=int, default=32, help="search simulations per move")
+    # variety early in the game
+    p.add_argument("--temp-moves", type=int, default=12,
+                   help="moves per game that are sampled from pi (then: best move)")
+    # memory of past games
+    p.add_argument("--buffer", type=int, default=200000, help="replay buffer size in positions")
+    # warm-up
+    p.add_argument("--min-buffer", type=int, default=20000,
+                   help="positions needed before learning starts")
+    # batch size
+    p.add_argument("--batch", type=int, default=1024, help="positions per gradient step")
+    # learning per move
+    p.add_argument("--train-steps", type=int, default=1, help="gradient steps per move step")
+    # optimiser step size
+    p.add_argument("--lr", type=float, default=1e-3, help="learning rate")
+    # same trick as WarpZero
+    p.add_argument("--lr-decay", action="store_true",
+                   help="lower the learning rate linearly to 10%% by the end of the run (as WarpZero v2 does)")
+    # as in AlphaZero
+    p.add_argument("--weight-decay", type=float, default=1e-4, help="L2 penalty on the weights")
+    # same default as WarpZero
+    p.add_argument("--channels", type=int, default=64, help="width of the network")
+    # same default as WarpZero
+    p.add_argument("--blocks", type=int, default=4, help="number of residual blocks")
+    # longer games on bigger boards
+    p.add_argument("--board-size", type=int, default=8,
+                   help="squares along one side of the board (6, 8, 10 or 12)")
+    # length of the run
+    p.add_argument("--max-moves", type=int, default=0,
+                   help="stop after this many self-play move steps (0 = no limit)")
+    # for 45-minute jobs
+    p.add_argument("--time-limit", type=float, default=30,
+                   help="stop cleanly after this many minutes (0 = no limit)")
+    # by time, so it suits slow and fast runs
+    p.add_argument("--eval-every", type=float, default=60,
+                   help="seconds of training between strength checks and checkpoints")
+    # size of each check
+    p.add_argument("--eval-games", type=int, default=1024, help="games per strength check")
+    # where the network runs
+    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu",
+                   help="cuda or cpu")
+    # repeatable runs
+    p.add_argument("--seed", type=int, default=759, help="random seed")
+    # Jeffrey's GPU search
     p.add_argument("--gpu-search", action="store_true",
-                   help="keep the search trees and the games on the GPU (az_gpu.cu; 8x8 only)")             # Jeffrey's GPU search
-    p.add_argument("--out", default="runs/alphazero", help="folder for the log and the checkpoints")    # where results go
-    p.add_argument("--resume", default="", help="checkpoint file to continue from")                        # continue in a new job
-    return p.parse_args()                                                                                  # the options as an object
+                   help="keep the search trees and the games on the GPU (az_gpu.cu; 8x8 only)")
+    # where results go
+    p.add_argument("--out", default="runs/alphazero", help="folder for the log and the checkpoints")
+    # continue in a new job
+    p.add_argument("--resume", default="", help="checkpoint file to continue from")
+
+    return p.parse_args()                                             # the options as an object
 
 
 class ReplayBuffer:
@@ -119,8 +151,9 @@ def main():
     device = torch.device(args.device)                               # where the network runs
     os.makedirs(args.out, exist_ok=True)                             # make sure the output folder exists
 
-    net = OthelloNet(args.channels, args.blocks, args.board_size).to(device)   # the shared network, for this board size
-    optimizer = torch.optim.Adam(net.parameters(), lr=args.lr, weight_decay=args.weight_decay)   # the rule that changes the weights
+    net = OthelloNet(args.channels, args.blocks, args.board_size).to(device)   # the shared network for this board
+    # the rule that changes the weights
+    optimizer = torch.optim.Adam(net.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     state = {"update": 0, "games": 0, "steps": 0, "seconds": 0.0, "flops": 0.0}   # counters that survive a restart
     if args.resume:                                                  # continue an earlier run
         ckpt = torch.load(args.resume, map_location=device)          # read the checkpoint
@@ -131,43 +164,59 @@ def main():
 
     G = args.games                                                   # short name
     if args.gpu_search and args.board_size != 8:                     # the GPU search is the 8 x 8 bitboard one
-        raise SystemExit("--gpu-search supports --board-size 8 only")
-    games_on = device if args.gpu_search else torch.device("cpu")   # the games live next to the search trees
+        raise SystemExit("--gpu-search supports --board-size 8 only")   # stop with a message
+    if args.gpu_search:                                              # the trees are on the GPU
+        games_on = device                                            # so the games live there too
+    else:                                                            # the trees are on the CPU
+        games_on = torch.device("cpu")                               # so the games live next to them
     env = OthelloEnv(G, games_on, board_size=args.board_size)        # the game environment
     env.reset()                                                      # every game at the start position
-    Search = GpuBatchedSearch if args.gpu_search else BatchedSearch  # trees on the GPU, or on the CPU
+
+    if args.gpu_search:                                              # trees on the GPU
+        Search = GpuBatchedSearch                                    # Jeffrey's GPU search
+        where = "az_gpu.cu (trees next to the network)"              # how to describe it
+    else:                                                            # trees on the CPU
+        Search = BatchedSearch                                       # the OpenMP search
+        where = "az_lib.cpp (trees on the CPU)"                      # how to describe it
     search = Search(net, G, args.sims, device, board_size=args.board_size)   # one search tree per game
     buffer = ReplayBuffer(args.buffer, args.board_size)              # finished positions with their targets
     f_pos = forward_flops(args.channels, args.blocks, args.board_size)   # FLOPs of one forward pass on one position
     ply = torch.zeros(G, dtype=torch.long)                           # moves played so far in each game
-    history = [[] for _ in range(G)]                                 # per game: (obs, mask, pi, side) of every position so far
-    print(f"{G} games x {args.sims} simulations per move on {device} | network {count_parameters(net):,} weights | "
-          f"search: {'az_gpu.cu (trees next to the network)' if args.gpu_search else 'az_lib.cpp (trees on the CPU)'}")   # the setup
+    history = [[] for _ in range(G)]                                 # per game: (obs, mask, pi, side) per position
+    # the setup
+    print(f"{G} games x {args.sims} simulations per move on {device} | "
+          f"network {count_parameters(net):,} weights | search: {where}")
 
     log_path = os.path.join(args.out, "log.csv")                     # one line per move step goes here
     new_log = not (args.resume and os.path.exists(log_path))         # start a fresh log unless we are continuing
-    log_file = open(log_path, "w" if new_log else "a", newline="")   # open the log
+    if new_log:                                                      # a fresh log
+        mode = "w"                                                   # is written from the start
+    else:                                                            # a continued one
+        mode = "a"                                                   # is appended to
+    log_file = open(log_path, mode, newline="")                      # open the log
     log = csv.writer(log_file)                                       # writes rows of comma-separated values
     if new_log:                                                      # a fresh log needs its header line
-        log.writerow(["update", "seconds", "games", "steps", "games_per_s", "steps_per_s",   # same columns as WarpZero
+        log.writerow(["update", "seconds", "games", "steps", "games_per_s", "steps_per_s",   # WarpZero's columns
                       "policy_loss", "value_loss", "entropy", "score_vs_random"])            # learning and strength
 
     run_start = time.perf_counter()                                  # when this job started
     next_eval = state["seconds"] + args.eval_every                   # training time at which to check strength next
     move_step = 0                                                    # move steps in this job
     policy_loss = value_loss = torch.zeros(())                       # last losses (0 until learning starts)
+
     while True:                                                      # one pass = one move in every game
         t0 = time.perf_counter()                                     # start timing this move step
 
         # ---- 1. SEARCH from every game's current position ----
         evals_before = search.evaluations                            # to count this step's network work
-        visits = search.run(env.obs, add_noise=True)                 # visit counts [G, 65], with root exploration noise
+        visits = search.run(env.obs, add_noise=True)                 # visit counts [G, 65], with root noise
         pi = visits / visits.sum(dim=1, keepdim=True)                # the search's opinion, as probabilities
 
         # ---- 2. PLAY: sampled early in the game, most-visited move later ----
         sampled = torch.multinomial(pi, 1).squeeze(1)                # a move drawn in proportion to the visits
         greedy = pi.argmax(dim=1)                                    # the most-visited move
-        actions = torch.where((ply < args.temp_moves).to(pi.device), sampled, greedy)   # which of the two each game uses
+        actions = torch.where((ply < args.temp_moves).to(pi.device), sampled, greedy)   # which one each game uses
+
         # remember the position as CPU copies: one copy per move from the GPU (or the same copy .clone() made on the CPU)
         obs_now = env.obs.to("cpu", copy=True)                       # the positions
         mask_now = env.mask.bool().to("cpu", copy=True)              # their legal actions
@@ -187,7 +236,13 @@ def main():
             obs_g = torch.stack([h[0] for h in history[i]])          # every position of the game
             mask_g = torch.stack([h[1] for h in history[i]])         # their legal actions
             pi_g = torch.stack([h[2] for h in history[i]])           # their search targets
-            z_g = torch.tensor([result if h[3] == last_mover else -result for h in history[i]])   # result seen by each position's mover
+            z_list = []                                              # the result seen by each position's mover
+            for h in history[i]:                                     # every position of the game
+                if h[3] == last_mover:                               # the final mover was to move here
+                    z_list.append(result)                            # so the result is theirs as it is
+                else:                                                # the other player was to move
+                    z_list.append(-result)                           # so flip the sign
+            z_g = torch.tensor(z_list)                               # as one tensor
             buffer.add(obs_g, mask_g, pi_g, z_g)                     # into the replay buffer
             history[i] = []                                          # the slot has restarted with a new game
             ply[i] = 0                                               # the new game is at move 0
@@ -198,19 +253,20 @@ def main():
             done_frac = (time.perf_counter() - run_start) / 60 / args.time_limit   # share of the run done
             for group in optimizer.param_groups:                     # (one group)
                 group["lr"] = args.lr * max(0.1, 1.0 - done_frac)    # linearly down to 10%
+
         # ---- 3. LEARN from random positions of finished games ----
         if buffer.count >= args.min_buffer:                          # enough data to start
             net.train()                                              # training mode
             for _ in range(args.train_steps):                        # gradient steps per move step
                 obs_b, mask_b, pi_b, z_b = buffer.sample(args.batch, device)   # a random batch
                 logits, value = net(obs_b)                           # forward pass
-                log_p = F.log_softmax(logits.masked_fill(~mask_b, float("-inf")), dim=1)   # legal-only log-probabilities
-                policy_loss = -(pi_b * log_p.masked_fill(~mask_b, 0.0)).sum(dim=1).mean()   # cross-entropy towards the search
+                log_p = F.log_softmax(logits.masked_fill(~mask_b, float("-inf")), dim=1)   # legal-only log-probs
+                policy_loss = -(pi_b * log_p.masked_fill(~mask_b, 0.0)).sum(dim=1).mean()   # cross-entropy towards pi
                 value_loss = F.mse_loss(value, z_b)                  # squared error towards the real result
                 optimizer.zero_grad(set_to_none=True)                # forget the old gradients
                 (policy_loss + value_loss).backward()                # new gradients
                 optimizer.step()                                     # change the weights
-                policy_loss, value_loss = policy_loss.detach(), value_loss.detach()   # keep only the numbers for the log, not the graph
+                policy_loss, value_loss = policy_loss.detach(), value_loss.detach()   # keep only the numbers
                 state["update"] += 1                                 # one more weight update
                 flops += 3 * args.batch * f_pos                      # forward + backward (counted as 2 forwards)
 
@@ -221,34 +277,41 @@ def main():
         move_step += 1                                               # one more move step in this job
         state["games"] += finished                                   # total games finished
         state["steps"] += G                                          # total self-play moves
-        state["seconds"] += dt                                       # total training time (strength checks not included)
+        state["seconds"] += dt                                       # total training time (strength checks excluded)
         state["flops"] += flops                                      # total compute
 
         score = ""                                                   # empty unless we check the strength now
         used_min = (time.perf_counter() - run_start) / 60            # minutes this job has been running
-        stop = (args.max_moves and move_step >= args.max_moves) or (args.time_limit and used_min > args.time_limit)   # time to stop?
+        # time to stop? (out of moves, or out of minutes)
+        stop = ((args.max_moves and move_step >= args.max_moves)
+                or (args.time_limit and used_min > args.time_limit))
         if state["seconds"] >= next_eval or stop:                    # time for a strength check and a checkpoint
-            r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, device, board_size=args.board_size)   # network alone (no search) vs random
+            # network alone (no search) vs random
+            r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, device,
+                           board_size=args.board_size)
             score = r["score"]                                       # wins + half the draws, as a fraction
-            print(f"  {state['seconds']:7.1f} s: vs random {r['wins']} wins, {r['draws']} draws, {r['losses']} losses "
-                  f"(score {score:.3f}) | buffer {buffer.count}", flush=True)   # show it
-            save_checkpoint(os.path.join(args.out, f"checkpoint_{state['update']:06d}.pt"), net, optimizer, state, args)   # keep this version
+            print(f"  {state['seconds']:7.1f} s: vs random {r['wins']} wins, {r['draws']} draws, "
+                  f"{r['losses']} losses (score {score:.3f}) | buffer {buffer.count}", flush=True)   # show it
+            # keep this version of the network
+            save_checkpoint(os.path.join(args.out, f"checkpoint_{state['update']:06d}.pt"),
+                            net, optimizer, state, args)
             next_eval = state["seconds"] + args.eval_every           # when to check again
+
         log.writerow([state["update"], f"{state['seconds']:.2f}", state["games"], state["steps"],   # progress
-                      f"{finished / dt:.1f}", f"{G / dt:.1f}",                                       # games/s and moves/s
-                      f"{float(policy_loss):.5f}", f"{float(value_loss):.5f}", "", score])           # losses and strength
+                      f"{finished / dt:.1f}", f"{G / dt:.1f}",                        # games/s and moves/s
+                      f"{float(policy_loss):.5f}", f"{float(value_loss):.5f}", "", score])   # losses, strength
         log_file.flush()                                             # make sure the line is on disk
         if move_step % 20 == 0:                                      # a progress line now and then
             print(f"move step {move_step:5d} | {G / dt:7.0f} moves/s | updates {state['update']:6d} | "
-                  f"policy {float(policy_loss):.4f} | value {float(value_loss):.4f}", flush=True)   # speed and learning
+                  f"policy {float(policy_loss):.4f} | value {float(value_loss):.4f}", flush=True)   # speed, learning
         if stop:                                                     # out of time or moves
             break                                                    # leave the loop
 
-    save_checkpoint(os.path.join(args.out, "latest.pt"), net, optimizer, state, args)   # always leave a checkpoint to continue from
+    save_checkpoint(os.path.join(args.out, "latest.pt"), net, optimizer, state, args)   # always leave a checkpoint
     log_file.close()                                                 # finish the log
     print(f"done: {state['update']} updates, {state['games']} games, {state['steps']} moves, "
           f"{state['seconds']:.1f} s, {state['flops']:.3e} FLOPs")   # totals
-    print(f"average speed: {state['steps'] / max(state['seconds'], 1e-9):.0f} moves/s")   # comparable with WarpZero's line
+    print(f"average speed: {state['steps'] / max(state['seconds'], 1e-9):.0f} moves/s")   # comparable with WarpZero
 
 
 if __name__ == "__main__":   # only when run as a program, not when imported

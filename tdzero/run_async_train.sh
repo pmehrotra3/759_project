@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Slurm job: one 30-minute asynchronous WarpZero training run (tdzero/train_async.py)
-# with the learner on GPU 0 and one actor on GPU 1, the staleness-limited setting from the README.
-# Submit from the project root with:  sbatch tdzero/run_async_train.sh [extra options for train_async.py]
-# For example, three actors on four GPUs:  sbatch --gres=gpu:4 tdzero/run_async_train.sh --actor-gpus 1,2,3
+# with the learner on GPU 0 and one actor on GPU 1, the staleness-limited setting from
+# the README. Submit from the project root with:
+#   sbatch tdzero/run_async_train.sh [extra options for train_async.py]
+# For example, three actors on four GPUs:
+#   sbatch --gres=gpu:4 tdzero/run_async_train.sh --actor-gpus 1,2,3
 
 # Name shown in the queue
 #SBATCH --job-name=tdzero_async_train
@@ -14,7 +16,8 @@
 #SBATCH --cpus-per-task=8
 # Stop the job if it runs longer than 40 minutes
 #SBATCH --time=00:40:00
-# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+# Write everything the job prints into runs/, named with the job number
+# (moved into the job folder at the end)
 #SBATCH --output=runs/async_train_%j.out
 
 # Stop at the first command that fails

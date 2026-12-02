@@ -13,7 +13,8 @@
 #SBATCH --cpus-per-task=4
 # Stop the job if it runs longer than 20 minutes
 #SBATCH --time=00:20:00
-# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+# Write everything the job prints into runs/, named with the job number
+# (moved into the job folder at the end)
 #SBATCH --output=runs/speedups_%j.out
 
 # Stop at the first command that fails, also when it fails inside a pipe
@@ -37,29 +38,37 @@ make -C interface libothello_env.so
 
 # Run one configuration and print its name and its average speed.
 run() {
-    # The first argument is the label; the rest are the switches for train.py
-    label="$1"; shift
+    # The first argument is the label
+    label="$1"
+    # The rest are the switches for train.py
+    shift
     # Train for 40 updates with no strength checks, keeping only the summary lines
-    # (options given later on the command line win, so a run can ask for more updates or strength checks)
+    # (options given later on the command line win, so a run can ask for more updates
+    # or strength checks)
     "$PY" -u tdzero/train.py --updates 40 --eval-every 0 --out "$RUN/$label" "$@" \
-        | grep -E "average speed|Error|error|update    40|vs random" | sed "s/^/${label}: /"
+        | grep -E "average speed|Error|error|update    40|vs random" \
+        | sed "s/^/${label}: /"
 }
 
 # The reference: every switch off
 run baseline
-# One switch at a time
+# 16-bit floats only
 run amp --amp
+# CUDA graph only
 run graph --graph
+# Overlapping streams only
 run overlap --overlap
-# The single-GPU switches together
+# Two of the single-GPU switches together
 run amp_graph --amp --graph
+# All three single-GPU switches together
 run amp_graph_overlap --amp --graph --overlap
-# Two GPUs, first with nothing else, then with everything
+# Two GPUs with nothing else
 run two_gpus --gpus 2
+# Two GPUs with everything
 run two_gpus_all --gpus 2 --amp --graph --overlap
 # Finally make sure two GPUs still LEARN, not just run fast: a longer run with strength checks
 run two_gpus_learn --gpus 2 --amp --graph --overlap --updates 300 --eval-every 100
-# Reached only if no run crashed
 # Draw the graphs of this job into its folder (a failure here must not fail the job)
 "$PY" eval/report.py "$RUN" || echo "report failed"
+# Reached only if no run crashed
 echo "SPEEDUP RUNS DONE"

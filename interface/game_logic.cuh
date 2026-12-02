@@ -20,18 +20,21 @@ struct GameResult {
 
 // Play game number 'game_id' from start to finish with random moves.
 HD GameResult play_random_game(uint64_t seed, int game_id) {
-    uint64_t rng = seed ^ ((uint64_t)game_id * 0xd1b54a32d192ed03ULL);   // give every game its own random stream
-    Board b = start_position();                                          // every game begins from the standard start
-    int moves = 0;                                                       // how many discs have been placed so far
-    while (!is_game_over(b)) {                                           // keep going until nobody can move
-        uint64_t legal = legal_now(b);                                   // squares the player to move can play
-        if (legal == 0) {                                                // no move for this player
-            b = apply_action(b, PASS_ACTION);                            // so they pass and the other player moves
-            continue;                                                    // go round again for the other player
+    // Give every game its own random stream
+    uint64_t rng = seed ^ ((uint64_t)game_id * 0xd1b54a32d192ed03ULL);
+    Board b = start_position();                       // every game begins from the standard start
+    int moves = 0;                                    // how many discs have been placed so far
+
+    while (!is_game_over(b)) {                        // keep going until nobody can move
+        uint64_t legal = legal_now(b);                // squares the player to move can play
+        if (legal == 0) {                             // no move for this player
+            b = apply_action(b, PASS_ACTION);         // so they pass and the other player moves
+            continue;                                 // go round again for the other player
         }
-        b = apply_action(b, random_move(legal, &rng));                   // play one of the legal squares at random
-        moves++;                                                         // count the disc that was placed
+        b = apply_action(b, random_move(legal, &rng));   // play one of the legal squares at random
+        moves++;                                      // count the disc that was placed
     }
+
     GameResult r;                 // the summary we hand back
     r.black  = b.black;           // where black's discs ended up
     r.white  = b.white;           // where white's discs ended up

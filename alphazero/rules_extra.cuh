@@ -13,16 +13,26 @@
 #include "../interface/rules.cuh" // NUM_ACTIONS, PASS_ACTION, start_position, legal_now, is_game_over, ...
 
 // Number of set bits (= discs on a bitboard). Same as count_discs.
-HD int popcount64(uint64_t x) { return count_discs(x); }        // just a second name
+HD int popcount64(uint64_t x) {
+    return count_discs(x);                          // just a second name
+}
 
 // Index of the lowest set bit. x must not be 0. Same as lowest_bit.
-HD int lowest_square(uint64_t x) { return lowest_bit(x); }      // just a second name
+HD int lowest_square(uint64_t x) {
+    return lowest_bit(x);                           // just a second name
+}
 
 // The standard start position. Same as start_position.
-HD Board start_board() { return start_position(); }             // just a second name
+HD Board start_board() {
+    return start_position();                        // just a second name
+}
 
 // The random number generator. Same as next_random.
-HD uint64_t splitmix64(uint64_t *s) { return next_random(s); }  // just a second name
+HD uint64_t splitmix64(uint64_t *s) {
+    return next_random(s);                          // just a second name
+}
 
 // Pick one set bit of 'moves' at random. Same as random_move.
-HD int random_square(uint64_t moves, uint64_t *rng) { return random_move(moves, rng); }   // just a second name
+HD int random_square(uint64_t moves, uint64_t *rng) {
+    return random_move(moves, rng);                 // just a second name
+}

@@ -14,7 +14,8 @@
 #SBATCH --cpus-per-task=2
 # Stop the job if it runs longer than 40 minutes
 #SBATCH --time=00:40:00
-# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+# Write everything the job prints into runs/, named with the job number
+# (moved into the job folder at the end)
 #SBATCH --output=runs/train_%j.out
 
 # Stop at the first command that fails
@@ -35,11 +36,12 @@ trap 'mv -f "runs/train_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 # Build the environment library that Python loads
 make -C interface libothello_env.so
-# First make sure the 3-step TD targets are right
+# First make sure the TD targets are right
 "$PY" tdzero/test_targets.py
-# Then train with the single-GPU speed-ups on: 4096 games side by side, stopping cleanly before the job's time limit.
+# Then train with the single-GPU speed-ups on: 4096 games side by side,
+# stopping cleanly before the job's time limit.
 # -u makes Python print each line immediately, so progress can be followed in the output file.
-"$PY" -u tdzero/train.py --games 4096 --rollout 8 --updates 600 --eval-every 100 --amp --graph --overlap \
-    --out "$RUN" --time-limit 30 "$@"
+"$PY" -u tdzero/train.py --games 4096 --rollout 8 --updates 600 --eval-every 100 \
+    --amp --graph --overlap --out "$RUN" --time-limit 30 "$@"
 # Draw the graphs of this job into its folder (a failure here must not fail the job)
 "$PY" eval/report.py "$RUN" || echo "report failed"

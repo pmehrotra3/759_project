@@ -1,4 +1,4 @@
-#pragma once
+#pragma once             // read this file only once even if it is included multiple times
 // ---------------------------------------------------------------------------
 // mcts.cuh
 //
@@ -68,24 +68,27 @@ struct Path {
 //   - total_visits = 0
 //   - for every action a: child = -1, visits = 0, value_sum = 0, prior = 0
 HD int add_node(Tree &tree, const Board &board) {
-    int count = tree.count;          // the new node goes in the first free slot
-    tree.count++;                    // and that slot is now in use
-    Node &cur = tree.nodes[count];   // write straight into the array (no 1 KB copy)
+    int count = tree.count;                          // the new node goes in the first free slot
+    tree.count++;                                    // and that slot is now in use
+    Node &cur = tree.nodes[count];                   // write straight into the array (no 1 KB copy)
+
     cur.board = board;                               // the position
     cur.legal = legal_now(board);                    // its legal squares
     cur.terminal = is_game_over(board);              // finished or not
-    if (cur.terminal){                               // a finished game...
+    if (cur.terminal) {                              // a finished game...
         cur.terminal_value = result_for_side_to_move(board);   // ...has a known result
-    } else{                                          // a game still going...
+    } else {                                         // a game still going...
         cur.terminal_value = 0;                      // ...has none yet
     }
+
     cur.total_visits = 0;                            // no simulation has passed through yet
-    for (int i = 0; i < NUM_ACTIONS;i++){            // every action
+    for (int i = 0; i < NUM_ACTIONS; i++) {          // every action
         cur.child[i] = -1;                           // not in the tree yet
         cur.visits[i] = 0;                           // never tried
         cur.value_sum[i] = 0;                        // no results
         cur.prior[i] = 0;                            // no prior until the node is expanded
     }
+
     return count;                                    // the new node's index
 }
 
@@ -97,11 +100,15 @@ HD int add_node(Tree &tree, const Board &board) {
 // Use sqrtf, and cast the ints to float before dividing.
 HD float puct_score(const Node &n, int a) {
     float Q = 0;                                     // average result so far (0 if never tried)
-    if (n.visits[a] != 0){                           // tried at least once
+    if (n.visits[a] != 0) {                          // tried at least once
         Q = n.value_sum[a] / (float)n.visits[a];     // the average
     }
-    float U = C_PUCT * n.prior[a] * sqrtf((float)n.total_visits + 1.0f) / (1.0f + (float)n.visits[a]);   // exploration bonus
-    return Q+U;                                      // the score
+
+    // exploration bonus: big for actions the net likes, shrinking as they get tried
+    float U = C_PUCT * n.prior[a] * sqrtf((float)n.total_visits + 1.0f)
+              / (1.0f + (float)n.visits[a]);
+
+    return Q + U;                                    // the score
 }
 
 // ---------------------------------------------------------------------------
@@ -113,19 +120,21 @@ HD float puct_score(const Node &n, int a) {
 //   - on a tie keep the first one found (use > and not >=), so results are reproducible
 // This is only called on nodes that are not terminal.
 HD int select_action(const Node &n) {
-    if (n.legal == 0){                               // no legal square
+    if (n.legal == 0) {                              // no legal square
         return PASS_ACTION;                          // so the only action is to pass
     }
+
     float ma = -1e30f;                               // best score so far (lower than any real score)
     int idx = -1;                                    // the action with that score
     for (uint64_t m = n.legal; m; m &= m - 1) {      // every legal square, lowest first
         int a = lowest_square(m);                    // the square number
         float score = puct_score(n, a);              // how promising it looks
-        if (score > ma){                             // strictly better (a tie keeps the first)
+        if (score > ma) {                            // strictly better (a tie keeps the first)
             idx = a;                                 // remember the action
             ma = score;                              // and its score
         }
     }
+
     return idx;                                      // the best action
 }
 
@@ -141,19 +150,21 @@ HD int select_action(const Node &n) {
 HD int select_leaf(Tree &tree, Path &path) {
     path.depth = 0;                                  // the path starts empty
     int cur = 0;                                     // start at the root
-    while (tree.nodes[cur].terminal != 1){           // until we reach a finished game
+
+    while (tree.nodes[cur].terminal != 1) {          // until we reach a finished game
         int a = select_action(tree.nodes[cur]);      // the most promising action here
         path.node[path.depth] = cur;                 // remember the node...
         path.action[path.depth] = a;                 // ...and the action taken from it
         path.depth++;                                // one step longer
-        if (tree.nodes[cur].child[a] == -1){         // stepping off the tree
-            tree.nodes[cur].child[a] = add_node(tree, apply_action(tree.nodes[cur].board, a));   // add the new position
+        if (tree.nodes[cur].child[a] == -1) {        // stepping off the tree
+            // add the position after action a as a new node, and link it from here
+            tree.nodes[cur].child[a] = add_node(tree, apply_action(tree.nodes[cur].board, a));
             return tree.nodes[cur].child[a];         // it is the leaf
-        }
-        else {                                       // already in the tree
+        } else {                                     // already in the tree
             cur = tree.nodes[cur].child[a];          // move down into it
         }
     }
+
     return cur;                                      // a finished game: the leaf
 }
 
@@ -163,16 +174,28 @@ HD int select_leaf(Tree &tree, Path &path) {
 // One loop over all NUM_ACTIONS actions. (With the real net this is also where
 // illegal moves will be masked out. The fake net has already done that.)
 HD void expand(Tree &tree, int leaf, const NetOutput &out) {
-    Node &n = tree.nodes[leaf];                          // the node that just got evaluated (a reference, no copy)
-    float total = 0.0f;                                  // sum of the priors of the legal actions
-    for (int a = 0; a < NUM_ACTIONS; a++) {              // every action: 64 squares and pass
-        bool legal = (a == PASS_ACTION) ? (n.legal == 0)         // pass is legal only when no square is
-                                        : ((n.legal >> a) & 1);  // a square is legal when its bit is set
-        n.prior[a] = legal ? out.prior[a] : 0.0f;        // keep the net's prior for legal actions, 0 for illegal ones
-        total += n.prior[a];                             // add it to the sum
+    Node &n = tree.nodes[leaf];                      // the node that just got evaluated (a reference, no copy)
+    float total = 0.0f;                              // sum of the priors of the legal actions
+
+    for (int a = 0; a < NUM_ACTIONS; a++) {          // every action: 64 squares and pass
+        bool legal;                                  // may the player to move take action a?
+        if (a == PASS_ACTION) {                      // the pass action
+            legal = (n.legal == 0);                  // is legal only when no square is
+        } else {                                     // a square
+            legal = ((n.legal >> a) & 1);            // is legal when its bit is set
+        }
+        if (legal) {                                 // a legal action
+            n.prior[a] = out.prior[a];               // keeps the net's prior
+        } else {                                     // an illegal one
+            n.prior[a] = 0.0f;                       // gets no prior at all
+        }
+        total += n.prior[a];                         // add it to the sum
     }
-    if (total > 0.0f) {                                  // the net gave the legal actions some weight
-        for (int a = 0; a < NUM_ACTIONS; a++) n.prior[a] /= total;   // rescale so the legal priors add up to 1
+
+    if (total > 0.0f) {                              // the net gave the legal actions some weight
+        for (int a = 0; a < NUM_ACTIONS; a++) {      // every action
+            n.prior[a] /= total;                     // rescale so the legal priors add up to 1
+        }
     }
 }
 
@@ -185,14 +208,14 @@ HD void expand(Tree &tree, int leaf, const NetOutput &out) {
 //   - in node path.node[i], for action path.action[i]:
 //         visits += 1,  value_sum += value,  and the node's total_visits += 1
 HD void backup(Tree &tree, const Path &path, float leaf_value) {
-    float value = leaf_value;                            // seen by the player to move at the leaf
-    for (int i = path.depth - 1; i >= 0; i--) {          // from the step just above the leaf, up to the root
-        value = -value;                                  // one step up, the OTHER player is to move: flip the sign first
-        Node &n = tree.nodes[path.node[i]];              // the node this step started from
-        int a = path.action[i];                          // the action the simulation took there
-        n.visits[a] += 1;                                // one more simulation went through this action
-        n.value_sum[a] += value;                         // add its result, seen by the player to move in n
-        n.total_visits += 1;                             // and one more simulation through n itself
+    float value = leaf_value;                        // seen by the player to move at the leaf
+    for (int i = path.depth - 1; i >= 0; i--) {      // from the step just above the leaf, up to the root
+        value = -value;                              // one step up, the OTHER player is to move: flip the sign first
+        Node &n = tree.nodes[path.node[i]];          // the node this step started from
+        int a = path.action[i];                      // the action the simulation took there
+        n.visits[a] += 1;                            // one more simulation went through this action
+        n.value_sum[a] += value;                     // add its result, seen by the player to move in n
+        n.total_visits += 1;                         // and one more simulation through n itself
     }
 }
 
@@ -203,18 +226,22 @@ HD void backup(Tree &tree, const Path &path, float leaf_value) {
 //   - otherwise loop over the set bits of the root's legal mask, like STEP 3
 //   - on a tie keep the first one found
 HD int best_action(const Tree &tree) {
-    const Node &root = tree.nodes[0];                    // the real position
-    if (root.legal == 0) return PASS_ACTION;             // no legal square: the only move is to pass
-    int best = -1;                                       // the action with the most visits so far
-    int most = -1;                                       // how many visits it has
-    for (uint64_t m = root.legal; m; m &= m - 1) {       // every legal square, lowest first
-        int a = lowest_square(m);                        // the square number
-        if (root.visits[a] > most) {                     // strictly more visits (so on a tie the first one stays)
-            most = root.visits[a];                       // remember the count
-            best = a;                                    // and the action
+    const Node &root = tree.nodes[0];                // the real position
+    if (root.legal == 0) {                           // no legal square
+        return PASS_ACTION;                          // the only move is to pass
+    }
+
+    int best = -1;                                   // the action with the most visits so far
+    int most = -1;                                   // how many visits it has
+    for (uint64_t m = root.legal; m; m &= m - 1) {   // every legal square, lowest first
+        int a = lowest_square(m);                    // the square number
+        if (root.visits[a] > most) {                 // strictly more visits (so on a tie the first one stays)
+            most = root.visits[a];                   // remember the count
+            best = a;                                // and the action
         }
     }
-    return best;                                         // the most-visited legal square
+
+    return best;                                     // the most-visited legal square
 }
 
 // ===========================================================================
@@ -224,33 +251,33 @@ HD int best_action(const Tree &tree) {
 
 // Start a fresh tree whose root is the current real position.
 HD void tree_init(Tree &tree, const Board &root_board, uint64_t *rng) {
-    tree.count = 0;
-    int root = add_node(tree, root_board);
-    if (!tree.nodes[root].terminal) {
-        NetOutput out;
-        fake_net(root_board, rng, &out);
-        expand(tree, root, out);          // the root needs priors too; its value is not used
+    tree.count = 0;                                  // throw the old tree away
+    int root = add_node(tree, root_board);           // node 0 = the real position
+    if (!tree.nodes[root].terminal) {                // a game still going
+        NetOutput out;                               // the net's answer
+        fake_net(root_board, rng, &out);             // ask the (fake) net about the root
+        expand(tree, root, out);                     // the root needs priors too; its value is not used
     }
 }
 
 // One simulation. Call tree_init first, and at most MAX_NODES - 1 times per tree.
 HD void run_simulation(Tree &tree, uint64_t *rng) {
-    Path path;
+    Path path;                                       // the route this simulation takes
 
     // 1. SELECT                              (later: kernel A, one thread per game)
-    int leaf = select_leaf(tree, path);
+    int leaf = select_leaf(tree, path);              // walk down and add one new node
 
     // 2. EVALUATE                            (later: one batched call to the real net)
-    float value;
-    if (tree.nodes[leaf].terminal) {
-        value = tree.nodes[leaf].terminal_value;   // game over: we know the result, no net needed
-    } else {
-        NetOutput out;
-        fake_net(tree.nodes[leaf].board, rng, &out);
-        expand(tree, leaf, out);                   // (later: kernel B, together with backup)
-        value = out.value;
+    float value;                                     // how good the leaf is, seen by its mover
+    if (tree.nodes[leaf].terminal) {                 // a finished game
+        value = tree.nodes[leaf].terminal_value;     // game over: we know the result, no net needed
+    } else {                                         // a new position
+        NetOutput out;                               // the net's answer
+        fake_net(tree.nodes[leaf].board, rng, &out); // ask the (fake) net about the leaf
+        expand(tree, leaf, out);                     // (later: kernel B, together with backup)
+        value = out.value;                           // the net's opinion of the leaf
     }
 
     // 3. BACKUP
-    backup(tree, path, value);
+    backup(tree, path, value);                       // record the result along the path
 }
