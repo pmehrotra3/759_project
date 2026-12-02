@@ -335,7 +335,7 @@ Every Slurm job makes its own folder, `runs/<kind>_<job id>/`, and everything it
 | `head_to_head.csv`, `ladder.csv` | The comparison and Edax ladder jobs. |
 | `results.html` | `eval/report.py`: a page of graphs for that run, and nothing else. Open it in a browser. |
 
-Jobs that train several settings in a row (sweeps, scaling, speed-ups) put each setting in a sub-folder, and their `results.html` draws all of them on the same axes. The written results live in this README.
+Jobs that train several settings in a row (sweeps, scaling, speed-ups) put each setting in a sub-folder, and their `results.html` draws all of them on the same axes. `runs/index.html` lists every run that has a graph page, grouped by job kind; `./sync_to_euler.sh pull` rebuilds it after bringing the folders back (`python eval/report.py --index runs` does it by hand). The written results live in this README.
 
 ---
 
