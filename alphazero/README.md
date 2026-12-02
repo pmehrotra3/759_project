@@ -13,6 +13,8 @@ AlphaZero self-play with a PUCT Monte Carlo tree search before every move. It us
 | `az_lib.cpp`, `az.py` | Batched search: hundreds of trees on the CPU (OpenMP), with the leaf evaluations of all games sent to the GPU network in one batch per simulation. Includes `AlphaZeroAgent`, which `eval/` uses for search at play time. |
 | `train.py` | Self-play with search, a replay buffer, and training on visit-count policy targets and game-result value targets. |
 | `test_az.py`, `test_az_n.py` | The batched search checked against an exact endgame solver, on 8×8 and on larger boards. |
+| `az_gpu.cu`, `az_gpu.py` | The same batched search with the trees on the GPU: one CUDA thread per game, and the network's input and answers never leave the GPU. `GpuBatchedSearch` and `GpuAlphaZeroAgent` are drop-in replacements for `BatchedSearch` and `AlphaZeroAgent` (8×8 only). |
+| `test_az_gpu.py`, `run_gpu_test.sh` | The GPU search checked against the CPU search (identical visit counts) and the exact endgame solver, and the Slurm job that builds and runs that test. |
 
 ## Training settings used in the comparisons
 
@@ -25,4 +27,13 @@ These are run by `run_train.sh`:
 ```bash
 sbatch alphazero/run_train.sh                  # 8x8
 sbatch alphazero/run_train.sh --board-size 12  # 12x12
+```
+
+## GPU search
+
+`train.py --gpu-search` keeps the search trees and the games on the GPU (`az_gpu.cu`) instead of the CPU (`az_lib.cpp`). Without noise, both searches give identical visit counts from the same positions, so the switch changes speed only.
+
+```bash
+sbatch alphazero/run_gpu_test.sh              # build and test it (must end with ALL CHECKS PASSED)
+sbatch alphazero/run_train.sh --gpu-search    # 8x8 training with the GPU search
 ```

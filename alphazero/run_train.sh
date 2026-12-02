@@ -3,6 +3,8 @@
 # Submit from the project root with:  sbatch alphazero/run_train.sh
 # Extra options after the script name are passed on to train.py, for example:
 #   sbatch alphazero/run_train.sh --sims 64 --resume results/alphazero_12345/latest.pt
+# With the search trees on the GPU as well (az_gpu.cu, 8x8 only):
+#   sbatch alphazero/run_train.sh --gpu-search
 
 # Name shown in the queue
 #SBATCH --job-name=alphazero_train
@@ -36,6 +38,11 @@ make -C alphazero libaz.so test_mcts
 ./alphazero/test_mcts | tail -3
 # The batched search against an exact endgame solver
 "$PY" -u alphazero/test_az.py
+# With --gpu-search: build the GPU search for this GPU and check it before training with it
+if [[ " $* " == *" --gpu-search "* ]]; then
+    make -C alphazero libaz_gpu.so ARCH=native
+    "$PY" -u alphazero/test_az_gpu.py
+fi
 # Train for 30 minutes: 512 games, 32 simulations per move, a strength check every minute
 "$PY" -u alphazero/train.py --games 512 --sims 32 --time-limit 30 --eval-every 60 \
     --out "results/alphazero_$SLURM_JOB_ID" "$@"
