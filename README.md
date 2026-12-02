@@ -285,16 +285,45 @@ On Euler, direct GPU-to-GPU copies returned wrong data, so every cross-GPU trans
 
 ## Repository layout
 
-| Folder | Contents |
-|---|---|
-| [`interface/`](interface/) | Shared by both agents: Othello engines (CPU and CUDA), the batched environment, the PyTorch bridge, the network, tests and the throughput benchmark. |
-| [`tdzero/`](tdzero/) | WarpZero: TD(λ) targets, the synchronous and asynchronous learners, and their Slurm jobs. |
-| [`alphazero/`](alphazero/) | The AlphaZero baseline: single-game and batched MCTS, training, and tests against an exact endgame solver. |
-| [`eval/`](eval/) | Matches, Elo pools, compute counting, head-to-head comparisons, the Edax engine and ladder, and the per-run graph page. |
-| [`docs/`](docs/) | The figures in this README and the script that draws them. |
-| [`index.html`](index.html) | The results page. |
-| [`sync_to_euler.sh`](sync_to_euler.sh) | Copies the code to the cluster and brings job results back. |
-| `runs/` | One folder per job, written by the jobs themselves. Not tracked in git. |
+The project has four code folders, one for each part of the system, plus the documentation and the run outputs. Each code folder has its own `README.md` describing every file in it.
+
+```
+759_project/
+├── interface/      the game and the network, shared by both agents
+├── tdzero/         WarpZero: search-free self-play training
+├── alphazero/      the AlphaZero baseline it is compared with
+├── eval/           matches, Elo, FLOP counting, Edax, and the per-run graph page
+├── docs/           figures for this README and the script that draws them
+├── runs/           one folder per Slurm job: logs, checkpoints, tables, graphs (not in git)
+├── index.html      the results page (open in a browser or serve with GitHub Pages)
+├── sync_to_euler.sh   copy the code to the cluster / bring run folders back
+└── README.md       this file: the full write-up
+```
+
+How the parts fit together:
+
+```
+interface/            tdzero/  alphazero/          eval/                      runs/
+game engine + env  →  training (self-play)  →  rating and matches  →  one folder per job
+network (net.py)      writes log.csv and       writes elo.csv,            results.html inside
+                      checkpoints              head_to_head.csv            each folder
+```
+
+| Folder | What is in it | Details |
+|---|---|---|
+| [`interface/`](interface/) | The Othello engines (8×8 bitboards, and any even size up to 12×12), the batched step-by-step environment that runs on both CPU and GPU, the ctypes bridge that lets the CUDA kernels write into PyTorch tensors, the shared residual network, the tests, and the engine benchmark. Nothing here knows about either learning algorithm. | [interface/README.md](interface/README.md) |
+| [`tdzero/`](tdzero/) | WarpZero. `targets.py` builds the TD(λ) value targets, `train.py` is the synchronous learner, `train_async.py` the actor/learner version, and the `run_*.sh` scripts are the Slurm jobs for training, sweeps and speed measurements. | [tdzero/README.md](tdzero/README.md) |
+| [`alphazero/`](alphazero/) | The baseline. The tree search for one game (`mcts.cuh`), for any board size (`mcts_n.cuh`), batched over many games on the CPU (`az_lib.cpp` + `az.py`) and on the GPU (`az_gpu.cu` + `az_gpu.py`), the training loop, and tests against an exact endgame solver. | [alphazero/README.md](alphazero/README.md) |
+| [`eval/`](eval/) | Everything that measures strength: the match runner, Elo fitting, the shared checkpoint pool, head-to-head matches with optional search, FLOP counting, the Edax engine and ladder, and `report.py`, which draws a run folder's graph page. | [eval/README.md](eval/README.md) |
+| [`docs/`](docs/) | `make_figures.py` and the four PNG figures it draws for this README from the final numbers. | — |
+| `runs/` | Created by the jobs. Not tracked in git; synced back from Euler with `./sync_to_euler.sh pull`. | below |
+
+Conventions that hold everywhere:
+- **Code is written on the laptop and run on Euler.** `./sync_to_euler.sh` copies the code over; jobs are submitted from the project root with `sbatch`; `./sync_to_euler.sh pull` brings the run folders back.
+- **Every source file has a comment on every line of code**, so the team can read and present any part of it.
+- **The written results live only in this README.** Graph pages (`results.html`) hold graphs and nothing else.
+
+### Run folders
 
 Every Slurm job makes its own folder, `runs/<kind>_<job id>/`, and everything it produces goes in there:
 
