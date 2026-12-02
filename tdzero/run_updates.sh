@@ -13,8 +13,8 @@
 #SBATCH --cpus-per-task=4
 # Stop the job if it runs longer than 44 minutes
 #SBATCH --time=00:44:00
-# Write everything the job prints into results/, named with the job number
-#SBATCH --output=results/updates_%j.out
+# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+#SBATCH --output=runs/updates_%j.out
 
 # Stop at the first command that fails, also inside a pipe
 set -e -o pipefail
@@ -24,6 +24,12 @@ module load nvidia/cuda/13.0.0
 PY="$HOME/envs/warpzero/bin/python"
 # Go to the project root (the job starts in the folder it was submitted from)
 cd "$SLURM_SUBMIT_DIR"
+# This job's folder: everything it produces goes in here
+RUN="runs/updates_$SLURM_JOB_ID"
+# Create it
+mkdir -p "$RUN"
+# When the job ends, move the Slurm log into the folder too
+trap 'mv -f "runs/updates_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 # Build the environment library that Python loads
 make -C interface libothello_env.so
 # The recipe every setting starts from
@@ -34,7 +40,7 @@ run() {
     # The first argument is the label, the rest are extra options
     label="$1"; shift
     # Train for 6 minutes and keep only the summary lines
-    "$PY" -u tdzero/train.py $BASE --out "results/updates_${SLURM_JOB_ID}_${label}" "$@" \
+    "$PY" -u tdzero/train.py $BASE --out "$RUN/$label" "$@" \
         | grep -E "average speed|optimizer steps:|Error|error" | sed "s/^/${label}: /"
 }
 
@@ -47,4 +53,6 @@ run mb64 --minibatches 64
 run mb16c --minibatches 16 --compile
 # many small steps with the compiled network
 run mb64c --minibatches 64 --compile
+# Draw the graphs of this job into its folder (a failure here must not fail the job)
+"$PY" eval/report.py "$RUN" || echo "report failed"
 echo "UPDATES DONE"

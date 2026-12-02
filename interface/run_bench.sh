@@ -12,8 +12,8 @@
 #SBATCH --cpus-per-task=8
 # Stop the job if it runs longer than 10 minutes
 #SBATCH --time=00:10:00
-# Write everything the job prints into results/, named with the job number
-#SBATCH --output=results/bench_%j.out
+# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+#SBATCH --output=runs/bench_%j.out
 
 # Stop at the first command that fails
 set -e
@@ -21,6 +21,12 @@ set -e
 module load nvidia/cuda/13.0.0
 # Go to the folder with the code (the job starts in the folder it was submitted from)
 cd "$SLURM_SUBMIT_DIR/interface"
+# This job's folder: everything it produces goes in here
+RUN="$SLURM_SUBMIT_DIR/runs/bench_$SLURM_JOB_ID"
+# Create it
+mkdir -p "$RUN"
+# When the job ends, move the Slurm log into the folder too
+trap 'mv -f "$SLURM_SUBMIT_DIR/runs/bench_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 # Print which GPUs we got
 nvidia-smi --query-gpu=index,name,memory.total --format=csv
 # Let OpenMP use every CPU core the job was given

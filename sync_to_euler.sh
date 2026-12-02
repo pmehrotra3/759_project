@@ -17,21 +17,21 @@ DEST=759_project
 
 # If the first argument is "pull" or "pull-all", copy results back instead of sending code
 if [ "$1" = "pull" ] || [ "$1" = "pull-all" ]; then
-    # Make sure the local results folder exists
-    mkdir -p results
+    # Make sure the local runs folder exists
+    mkdir -p runs
     # Checkpoints are skipped unless asked for: they are gigabytes, and Euler's login
     # node drops long transfers. The logs, Elo tables and job outputs are a few megabytes.
     SKIP=$([ "$1" = "pull" ] && echo "--exclude=*.pt" || true)
-    # Copy the result files from Euler into the local results folder (--partial keeps half-copied files for a retry)
-    rsync -az --partial $SKIP "$HOST:$DEST/results/" results/
+    # Copy the result files from Euler into the local runs folder (--partial keeps half-copied files for a retry)
+    rsync -az --partial $SKIP "$HOST:$DEST/runs/" runs/
     # Say what happened
-    echo "Pulled results from $HOST:$DEST/results/ $([ -n "$SKIP" ] && echo "(checkpoints left on Euler)")"
+    echo "Pulled results from $HOST:$DEST/runs/ $([ -n "$SKIP" ] && echo "(checkpoints left on Euler)")"
     # Nothing else to do
     exit 0
 fi
 
 # Make sure the project folder and its results folder exist on Euler
-ssh "$HOST" "mkdir -p $DEST/results"
+ssh "$HOST" "mkdir -p $DEST/runs"
 # Send the code. --delete removes files on Euler that were deleted here.
 # Files matched by an --exclude are never sent AND never deleted on Euler,
 # which is what keeps the job outputs over there safe.
@@ -40,7 +40,7 @@ rsync -az --delete \
     --exclude '.DS_Store' \
     --exclude '.claude/' \
     --exclude 'proposal-template*.docx' \
-    --exclude 'results/' \
+    --exclude 'runs/' \
     --exclude '*.out' \
     --exclude '*.o' \
     --exclude '*.so' \

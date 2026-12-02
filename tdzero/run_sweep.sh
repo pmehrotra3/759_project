@@ -16,8 +16,8 @@
 #SBATCH --cpus-per-task=2
 # Stop the job if it runs longer than 42 minutes
 #SBATCH --time=00:42:00
-# Write everything the job prints into results/, named with the job number
-#SBATCH --output=results/sweep_%j.out
+# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+#SBATCH --output=runs/sweep_%j.out
 
 # Stop at the first command that fails
 set -e
@@ -29,6 +29,12 @@ module load nvidia/cuda/13.0.0
 PY="$HOME/envs/warpzero/bin/python"
 # Go to the project root (the job starts in the folder it was submitted from)
 cd "$SLURM_SUBMIT_DIR"
+# This job's folder: everything it produces goes in here
+RUN="runs/sweep_$SLURM_JOB_ID"
+# Create it
+mkdir -p "$RUN"
+# When the job ends, move the Slurm log into the folder too
+trap 'mv -f "runs/sweep_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 # Build the environment library that Python loads
 make -C interface libothello_env.so
 # Make sure the target maths is right before spending GPU time on it
@@ -42,6 +48,8 @@ for spec in "$@"; do
     # Same settings for every run apart from $opts; a strength check about every 100 updates
     "$PY" -u tdzero/train.py --games 4096 --rollout 8 --updates 100000 --eval-every 100 \
         --amp --graph --overlap --time-limit "$MINUTES" \
-        --out "results/sweep_${SLURM_JOB_ID}_${label}" $opts | grep -E "vs random|done:|average speed|Traceback|Error"
+        --out "$RUN/$label" $opts | grep -E "vs random|done:|average speed|Traceback|Error"
 done
+# Draw the graphs of this job into its folder (a failure here must not fail the job)
+"$PY" eval/report.py "$RUN" || echo "report failed"
 echo "SWEEP DONE"

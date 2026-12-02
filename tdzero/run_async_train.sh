@@ -14,8 +14,8 @@
 #SBATCH --cpus-per-task=8
 # Stop the job if it runs longer than 40 minutes
 #SBATCH --time=00:40:00
-# Write everything the job prints into results/, named with the job number
-#SBATCH --output=results/async_train_%j.out
+# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+#SBATCH --output=runs/async_train_%j.out
 
 # Stop at the first command that fails
 set -e
@@ -25,10 +25,18 @@ module load nvidia/cuda/13.0.0
 PY="$HOME/envs/warpzero/bin/python"
 # Go to the project root (the job starts in the folder it was submitted from)
 cd "$SLURM_SUBMIT_DIR"
+# This job's folder: everything it produces goes in here
+RUN="runs/async_train_$SLURM_JOB_ID"
+# Create it
+mkdir -p "$RUN"
+# When the job ends, move the Slurm log into the folder too
+trap 'mv -f "runs/async_train_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 # Build the environment library that Python loads
 make -C interface libothello_env.so
 # Train for 30 minutes on 12 x 12: 512 positions per step, drop rollouts more than 4 versions old,
 # retire a rollout once each position was used twice; later options in "$@" override these
 "$PY" -u tdzero/train_async.py --board-size 12 --learner-gpu 0 --actor-gpus 1 --minibatch 512 \
     --max-lag 4 --max-reuse 2 --lr-decay --amp --time-limit 30 \
-    --out "results/async_train_$SLURM_JOB_ID" "$@"
+    --out "$RUN" "$@"
+# Draw the graphs of this job into its folder (a failure here must not fail the job)
+"$PY" eval/report.py "$RUN" || echo "report failed"

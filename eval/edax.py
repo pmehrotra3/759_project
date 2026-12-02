@@ -4,8 +4,8 @@
 # Plays a trained network against Edax, a strong Othello program.
 #
 #   Run from the project root (Edax must be built first, see run_edax.sh):
-#       python eval/edax.py results/tdzero_12345/latest.pt --level 1 --games 20
-#       python eval/edax.py results/tdzero_12345/latest.pt --level 4 --games 1 --show
+#       python eval/edax.py runs/train_12345/latest.pt --level 1 --games 20
+#       python eval/edax.py runs/train_12345/latest.pt --level 4 --games 1 --show
 #
 # How it works: Edax is started as a separate program and we talk to it in
 # "GTP", a simple text protocol: we send "play black d3" to tell it a move and

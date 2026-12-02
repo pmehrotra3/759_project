@@ -13,13 +13,13 @@ Measures how strong and how efficient the agents are.
 | `head_to_head.py` | Final network against final network. `--sims-a` / `--sims-b` add search at play time to either side. |
 | `edax.py` | Plays against the Edax engine through its GTP interface. |
 | `edax_ladder.py` | Climbs the Edax levels while scoring at least 50%. Ladder score = levels beaten + the score at the first level not beaten. |
-| `plots.py` | Plots throughput and Elo over time and over FLOPs from training logs. |
+| `report.py` | Writes `results.html` into a run folder: graphs of whatever tables are there (training log, Elo, head-to-head, ladder). Each job runs it at the end. |
 
 ## Slurm jobs
 
 | Script | Runs |
 |---|---|
-| `run_compare.sh WZ_RUN AZ_RUN` | The full comparison: a shared Elo pool, plus three head-to-head matches (networks only, WarpZero vs AlphaZero with search, both searching). |
+| `run_compare.sh WZ_RUN AZ_RUN` | The full comparison: a shared Elo pool, plus three head-to-head matches (networks only, WarpZero vs AlphaZero with search, both searching). Its folder gets both Elo tables, `head_to_head.csv` and the graph page. |
 | `run_eval.sh RUN` | The Elo pool for one run. |
 | `run_ladder.sh RUN [...]` | The Edax ladder over a run's checkpoints (CPU only). |
 | `run_edax.sh CHECKPOINT` | Matches against Edax at fixed levels. |

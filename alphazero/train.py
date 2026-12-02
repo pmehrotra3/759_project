@@ -68,7 +68,7 @@ def parse_args():
     p.add_argument("--seed", type=int, default=759, help="random seed")                                    # repeatable runs
     p.add_argument("--gpu-search", action="store_true",
                    help="keep the search trees and the games on the GPU (az_gpu.cu; 8x8 only)")             # Jeffrey's GPU search
-    p.add_argument("--out", default="results/alphazero", help="folder for the log and the checkpoints")    # where results go
+    p.add_argument("--out", default="runs/alphazero", help="folder for the log and the checkpoints")    # where results go
     p.add_argument("--resume", default="", help="checkpoint file to continue from")                        # continue in a new job
     return p.parse_args()                                                                                  # the options as an object
 

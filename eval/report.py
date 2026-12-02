@@ -1,0 +1,339 @@
+# ---------------------------------------------------------------------------
+# report.py
+#
+# Writes results.html into a run folder: a page of graphs, and nothing else.
+# The written explanation of the results lives in the README.
+#
+#   Run from the project root, after a job has finished:
+#       python eval/report.py runs/train_125782
+#       python eval/report.py runs/sweep_125413        (one line per sub-run)
+#       python eval/report.py runs/compare_125798      (Elo pool + head-to-head)
+#
+# The page draws whatever tables the folder holds:
+#   log.csv            training progress        -> speed, losses, entropy, score vs random
+#   elo.csv, elo_*.csv Elo per checkpoint       -> Elo against time and against compute
+#   head_to_head.csv   matches between networks -> one bar per match
+#   ladder.csv         Edax ladder              -> ladder score against training time
+# A folder without log.csv but with sub-folders that have one (a sweep) gets
+# all of them on the same axes, named after the sub-folders.
+#
+# The page needs nothing from the cluster: the data is written into the HTML,
+# and Chart.js is loaded from a CDN when the page is opened.
+# ---------------------------------------------------------------------------
+import argparse   # command-line options
+import csv        # reading the tables
+import glob       # finding files by pattern
+import json       # writing the data into the page
+import os         # file paths
+
+MAX_POINTS = 600      # at most this many points per line, so a long log does not make a heavy page
+SMOOTH_WINDOW = 20    # moving-average window (in rows) for the noisy per-update speeds and losses
+
+
+def read_csv(path):
+    """Read a CSV file into a list of dicts, one per row."""
+    with open(path, newline="") as fh:          # open the file
+        return list(csv.DictReader(fh))         # every row as {column name: text}
+
+
+def column(rows, name, scale=1.0):
+    """One column of a table as floats (None where the cell is empty)."""
+    values = []                                 # the column
+
+    for row in rows:                            # every row
+        text = row.get(name, "")                # the cell, or "" if the column is missing
+
+        if text == "" or text is None:          # an empty cell
+            values.append(None)                 # keep the row's place, with no value
+        else:                                   # a number
+            values.append(float(text) * scale)  # in the unit the chart wants
+
+    return values                               # same length as the table
+
+
+def smooth(values, window=SMOOTH_WINDOW):
+    """Moving average over the last 'window' values, skipping empty cells."""
+    out = []                                    # the smoothed values
+
+    for i in range(len(values)):                # one output per input
+        chunk = values[max(0, i - window + 1):i + 1]          # the last 'window' values up to this one
+        chunk = [v for v in chunk if v is not None]           # without the empty cells
+
+        if chunk:                               # something to average
+            out.append(sum(chunk) / len(chunk))   # the average
+        else:                                   # nothing but empty cells so far
+            out.append(None)                    # stays empty
+
+    return out                                  # same length as the input
+
+
+def thin(xs, ys):
+    """Keep at most MAX_POINTS evenly spaced points of a line, always including the last one."""
+    if len(xs) <= MAX_POINTS:                   # short enough already
+        return xs, ys                           # unchanged
+
+    step = (len(xs) - 1) / (MAX_POINTS - 1)     # distance between the points we keep
+    picked = [round(i * step) for i in range(MAX_POINTS)]   # their positions
+
+    return [xs[i] for i in picked], [ys[i] for i in picked]   # the thinned line
+
+
+def points(xs, ys):
+    """Pair up two columns into {x, y} points, dropping rows where either is empty."""
+    kept_x = []                                 # x values of the complete rows
+    kept_y = []                                 # their y values
+
+    for x, y in zip(xs, ys):                    # every row
+        if x is not None and y is not None:     # both cells present
+            kept_x.append(x)                    # keep x
+            kept_y.append(y)                    # keep y
+
+    kept_x, kept_y = thin(kept_x, kept_y)       # not too many points
+
+    return [{"x": x, "y": y} for x, y in zip(kept_x, kept_y)]   # the form Chart.js reads
+
+
+def find_runs(folder):
+    """The training runs under a folder: the folder itself, or its sub-folders that have a log.csv."""
+    if os.path.exists(os.path.join(folder, "log.csv")):           # the folder is one run
+        return [(os.path.basename(folder.rstrip("/")), folder)]   # named after itself
+
+    runs = []                                   # (label, path) of every sub-run
+
+    for path in sorted(glob.glob(os.path.join(folder, "*", "log.csv"))):   # every sub-folder with a log
+        run = os.path.dirname(path)             # the sub-folder
+        runs.append((os.path.basename(run), run))   # named after the sub-folder
+
+    return runs                                 # in name order
+
+
+def find_elo_tables(folder, runs):
+    """Elo tables: each run's own elo.csv, plus any elo_<name>.csv copied into the folder."""
+    tables = []                                 # (label, path) of every table
+
+    for label, run in runs:                     # every training run
+        path = os.path.join(run, "elo.csv")     # its own ratings, if it was rated
+
+        if os.path.exists(path):                # it was
+            tables.append((label, path))        # one line, named after the run
+
+    for path in sorted(glob.glob(os.path.join(folder, "elo_*.csv"))):   # tables copied in by a comparison job
+        label = os.path.basename(path)[len("elo_"):-len(".csv")]        # the name between elo_ and .csv
+        tables.append((label, path))            # one line each
+
+    return tables                               # all of them
+
+
+def training_charts(runs):
+    """Charts built from the training logs: speed, losses, entropy and score against a random player."""
+    specs = [                                   # (column, title, y label, smooth it?)
+        ("steps_per_s", "Self-play moves per second", "moves / s", True),
+        ("games_per_s", "Games finished per second", "games / s", True),
+        ("policy_loss", "Policy loss", "loss", True),
+        ("value_loss", "Value loss", "loss", True),
+        ("entropy", "Policy entropy", "nats", True),
+        ("score_vs_random", "Score against a random player", "score (1 = all wins)", False),
+    ]
+    charts = []                                 # one chart per column that has data
+
+    for name, title, y_label, smoothed in specs:   # every chart
+        lines = []                              # one line per run
+
+        for label, run in runs:                 # every run
+            rows = read_csv(os.path.join(run, "log.csv"))   # its training log
+            minutes = column(rows, "seconds", 1 / 60)       # training time in minutes
+            ys = column(rows, name)             # the column to draw
+
+            if smoothed:                        # noisy per-update values
+                ys = smooth(ys)                 # average them
+
+            data = points(minutes, ys)          # the line's points
+
+            if data:                            # the run has this column
+                lines.append({"label": label, "data": data})   # add the line
+
+        if lines:                               # at least one run has it
+            charts.append({"kind": "line", "title": title, "x": "training time (minutes)", "y": y_label, "lines": lines})
+
+    return charts                               # the training charts
+
+
+def elo_charts(tables):
+    """Elo above a random player, against training time and against training compute."""
+    axes = [                                    # (column, scale, x label, title)
+        ("seconds", 1 / 60, "training time (minutes)", "Elo against training time"),
+        ("flops", 1e-15, "training compute (PFLOPs)", "Elo against training compute"),
+    ]
+    charts = []                                 # the two Elo charts
+
+    for x_name, scale, x_label, title in axes:  # time, then compute
+        lines = []                              # one line per table
+
+        for label, path in tables:              # every Elo table
+            rows = read_csv(path)               # one row per checkpoint
+            data = points(column(rows, x_name, scale), column(rows, "elo"))   # Elo against the chosen axis
+            lines.append({"label": label, "data": data})   # add the line
+
+        if lines:                               # there is something to draw
+            charts.append({"kind": "line", "title": title, "x": x_label, "y": "Elo above random", "lines": lines, "dots": True})
+
+    return charts                               # the Elo charts
+
+
+def head_to_head_chart(folder):
+    """One horizontal bar per match in head_to_head.csv: A's score, with 50% marked as even."""
+    path = os.path.join(folder, "head_to_head.csv")   # written by eval/head_to_head.py --csv
+
+    if not os.path.exists(path):                # no matches recorded
+        return []                               # no chart
+
+    rows = read_csv(path)                       # one row per match
+    labels = [row["label"] for row in rows]     # the match names
+    scores = [float(row["score"]) * 100 for row in rows]   # A's score in percent
+
+    return [{"kind": "bars", "title": "Head-to-head: A's score (%)", "x": "score (%)", "labels": labels, "values": scores}]
+
+
+def ladder_chart(folder):
+    """Edax ladder score against training time, one line per run in ladder.csv."""
+    path = os.path.join(folder, "ladder.csv")   # written by eval/edax_ladder.py
+
+    if not os.path.exists(path):                # no ladder was run
+        return []                               # no chart
+
+    by_run = {}                                 # run name -> its points
+
+    for row in read_csv(path):                  # one row per checkpoint
+        point = {"x": float(row["seconds"]) / 60, "y": float(row["ladder"])}   # minutes trained, ladder score
+        by_run.setdefault(row["run"], []).append(point)   # under its run
+
+    lines = []                                  # one line per run
+
+    for run, data in by_run.items():            # every run
+        lines.append({"label": run, "data": sorted(data, key=lambda p: p["x"])})   # points in time order
+
+    return [{"kind": "line", "title": "Edax ladder score", "x": "training time (minutes)", "y": "levels beaten", "lines": lines, "dots": True}]
+
+
+# The page: colour tokens for light and dark, a grid of chart cards, and a script that draws them.
+# __TITLE__ and __CHARTS__ are filled in by main().
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+/* light theme: page, cards, text, borders, and the line colours in order */
+:root { --bg: #f5f7f6; --panel: #ffffff; --fg: #18201c; --muted: #58635e; --line: #d9e1dc;
+        --colors: #1f7a5c, #b4532a, #3b6ea5, #8a5aa6, #c28a1e, #4f8c4f, #8a918d; }
+/* dark theme when the system asks for it */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #111614; --panel: #19201d; --fg: #e5ece8; --muted: #9aa6a0; --line: #2b3531; color-scheme: dark } }
+/* dark theme when the page is forced to dark */
+:root[data-theme="dark"] { --bg: #111614; --panel: #19201d; --fg: #e5ece8; --muted: #9aa6a0; --line: #2b3531; color-scheme: dark }
+/* page background and text */
+body { margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--fg);
+       font: 14px/1.5 "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif; }
+/* one centred column */
+main { max-width: 1100px; margin: 0 auto; }
+/* the title and the line under it */
+h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: var(--muted); margin: 0 0 20px; font-size: 13px; }
+/* chart cards in a grid that wraps on small screens */
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; height: 300px; position: relative; }
+</style>
+</head>
+<body>
+<main>
+  <h1>__TITLE__</h1>
+  <p class="sub">Graphs only. The written results are in the project README.</p>
+  <div class="grid" id="grid"></div>
+</main>
+<!-- Chart.js draws the graphs -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const CHARTS = __CHARTS__;                      // the chart descriptions written by report.py
+const charts = [];                              // the charts drawn so far, so they can be redrawn
+const tok = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();   // read a CSS token
+
+// Draw (or redraw) every chart in the current theme's colours
+function draw() {
+  charts.forEach(c => c.destroy());             // remove the old charts
+  charts.length = 0;                            // and forget them
+  const grid = document.getElementById("grid"); // the card grid
+  grid.innerHTML = "";                          // start empty
+  const colors = tok("--colors").split(",").map(s => s.trim());   // the line colours in order
+  const fg = tok("--fg"), muted = tok("--muted"), line = tok("--line");   // theme colours
+  Chart.defaults.color = muted;                 // default text colour
+  Chart.defaults.borderColor = line;            // default grid colour
+  const base = { responsive: true, maintainAspectRatio: false, animation: false };   // fill the card, no animation
+
+  CHARTS.forEach(spec => {                      // every chart
+    const card = document.createElement("div"); // its card
+    card.className = "card";                    // styled as above
+    const canvas = document.createElement("canvas");   // where Chart.js draws
+    card.appendChild(canvas);                   // into the card
+    grid.appendChild(card);                     // into the grid
+    const title = { display: true, text: spec.title, color: fg, font: { size: 14 } };   // the chart title
+
+    if (spec.kind === "line") {                 // lines against a numeric axis
+      const datasets = spec.lines.map((l, i) => ({   // one dataset per line, coloured in order
+        label: l.label, data: l.data, borderColor: colors[i % colors.length], backgroundColor: colors[i % colors.length],
+        borderWidth: 2, pointRadius: spec.dots ? 3 : 0, tension: 0 }));
+      charts.push(new Chart(canvas, { type: "line", data: { datasets },
+        options: Object.assign({}, base, {
+          plugins: { title, legend: { display: datasets.length > 1, labels: { color: fg, boxWidth: 10 } } },   // legend only if several lines
+          scales: { x: { type: "linear", title: { display: true, text: spec.x } },
+                    y: { title: { display: true, text: spec.y } } } }) }));
+    } else {                                    // horizontal bars with a dashed line at 50%
+      charts.push(new Chart(canvas, { type: "bar",
+        data: { labels: spec.labels, datasets: [{ data: spec.values, backgroundColor: colors[0] },
+          { type: "line", data: spec.values.map(() => 50), borderColor: muted, borderDash: [4, 4], pointRadius: 0, borderWidth: 1 }] },
+        options: Object.assign({}, base, { indexAxis: "y",
+          plugins: { title, legend: { display: false } },
+          scales: { x: { min: 0, max: 100, title: { display: true, text: spec.x } }, y: { ticks: { color: fg } } } }) }));
+    }
+  });
+}
+
+draw();                                         // draw once when the page loads
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);   // redraw on a theme change
+</script>
+</body>
+</html>
+"""
+
+
+def main():
+    p = argparse.ArgumentParser(description="Write a page of graphs into a run folder")   # the option reader
+    p.add_argument("folder", help="a run folder (log.csv inside) or a job folder with sub-runs")   # what to draw
+    p.add_argument("--title", default="", help="page title (default: the folder name)")   # optional title
+    args = p.parse_args()                       # read the options
+
+    folder = args.folder.rstrip("/")            # without a trailing slash
+    runs = find_runs(folder)                    # the training runs in it
+
+    charts = []                                 # every chart the page will show
+    charts += training_charts(runs)             # from the training logs
+    charts += elo_charts(find_elo_tables(folder, runs))   # from the Elo tables
+    charts += head_to_head_chart(folder)        # from the matches
+    charts += ladder_chart(folder)              # from the Edax ladder
+
+    if not charts:                              # nothing found at all
+        raise SystemExit(f"nothing to draw in {folder}: no log.csv, elo.csv, head_to_head.csv or ladder.csv")
+
+    title = args.title or os.path.basename(folder)   # the page title
+    page = PAGE.replace("__TITLE__", title).replace("__CHARTS__", json.dumps(charts))   # fill in the page
+
+    out_path = os.path.join(folder, "results.html")   # next to the data it shows
+
+    with open(out_path, "w") as fh:             # write the page
+        fh.write(page)                          # in one go
+
+    print(f"wrote {out_path} ({len(charts)} graphs)")   # say what was written
+
+
+if __name__ == "__main__":   # only when run as a program, not when imported
+    main()                   # write the page
