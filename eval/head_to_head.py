@@ -13,6 +13,7 @@
 # games differ and neither side gets the advantage of a colour.
 # ---------------------------------------------------------------------------
 import argparse   # command-line options
+import csv        # recording the result in a table
 import os         # file paths
 import sys        # to find the other folders
 
@@ -56,6 +57,8 @@ def main():
     p.add_argument("--games", type=int, default=1000, help="number of games")             # how many games
     p.add_argument("--random-plies", type=int, default=6, help="random opening moves per game")   # makes the games differ
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="cuda or cpu")   # where to play
+    p.add_argument("--csv", default="", help="append the result as a row to this CSV file (for eval/report.py)")   # optional record
+    p.add_argument("--label", default="", help="name of this match in the CSV (default: built from the settings)")   # its row name
     args = p.parse_args()                                            # read the options
     torch.manual_seed(759)                                           # same openings every run
 
@@ -70,6 +73,19 @@ def main():
     diff = fit_elo(2, [(0, 1, r["score"] * r["games"], r["games"])], anchor=1)[0]   # A's Elo above B
     print(f"A vs B: {r['wins']} wins, {r['draws']} draws, {r['losses']} losses in {r['games']} games "
           f"(A scores {r['score']:.3f}, about {diff:+.0f} Elo)")     # the result
+
+    if args.csv:                                                     # asked to record the match
+        label = args.label or f"A sims {args.sims_a} vs B sims {args.sims_b}"   # the row's name
+        new_file = not os.path.exists(args.csv)                      # does the table need a header?
+
+        with open(args.csv, "a", newline="") as fh:                  # add to the table
+            out = csv.writer(fh)                                     # writes rows of comma-separated values
+
+            if new_file:                                             # first row ever
+                out.writerow(["label", "a", "b", "sims_a", "sims_b", "games", "wins", "draws", "losses", "score", "elo_diff"])
+
+            out.writerow([label, args.a, args.b, args.sims_a, args.sims_b, r["games"],
+                          r["wins"], r["draws"], r["losses"], f"{r['score']:.4f}", f"{diff:.1f}"])   # this match
 
 
 if __name__ == "__main__":   # only when run as a program, not when imported

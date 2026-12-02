@@ -300,7 +300,9 @@ sbatch alphazero/run_train.sh --board-size 12
 sbatch tdzero/run_async_train.sh
 
 # compare two runs: shared Elo pool + three head-to-head matches
-sbatch eval/run_compare.sh results/&lt;warpzero run&gt; results/&lt;alphazero run&gt;</pre>
+sbatch eval/run_compare.sh runs/&lt;warpzero run&gt; runs/&lt;alphazero run&gt;
+
+# every job writes its own folder under runs/, with a results.html of graphs inside</pre>
     <div class="src">Each setting was trained once; differences of a few points between variants are within run-to-run noise.</div>
   </section>
 

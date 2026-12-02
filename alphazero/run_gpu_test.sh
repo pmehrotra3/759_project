@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Slurm job: build and test the GPU AlphaZero search (az_gpu.cu) on an Euler GPU.
 # Submit from the project root with:  sbatch alphazero/run_gpu_test.sh
-# Read the result with:               tail -30 results/az_gpu_test_<jobid>.out
+# Read the result with:               tail -30 runs/az_gpu_test_<jobid>.out
 # It must end with ALL CHECKS PASSED.
 
 # Name shown in the queue
@@ -14,8 +14,8 @@
 #SBATCH --cpus-per-task=8
 # The test takes a few minutes
 #SBATCH --time=00:15:00
-# Write everything the job prints into results/, named with the job number
-#SBATCH --output=results/az_gpu_test_%j.out
+# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+#SBATCH --output=runs/az_gpu_test_%j.out
 
 # Stop at the first command that fails
 set -e
@@ -27,6 +27,12 @@ PY="$HOME/envs/warpzero/bin/python"
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 # Go to the project root (the job starts in the folder it was submitted from)
 cd "$SLURM_SUBMIT_DIR"
+# This job's folder: everything it produces goes in here
+RUN="runs/az_gpu_test_$SLURM_JOB_ID"
+# Create it
+mkdir -p "$RUN"
+# When the job ends, move the Slurm log into the folder too
+trap 'mv -f "runs/az_gpu_test_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 # Print which GPU we got
 nvidia-smi --query-gpu=name,memory.total --format=csv
 # Build the game environment, the CPU search (the reference) and the GPU search.

@@ -4,8 +4,8 @@ proposal-template*.docx
 .DS_Store
 # Local settings folder of the Claude Code editor assistant
 .claude/
-# Job outputs copied back from Euler (kept on disk, not in git)
-results/
+# Job outputs copied back from Euler: one folder per run (kept on disk, not in git)
+runs/
 # Slurm output files written next to the scripts
 *.out
 # Compiled programs built by the Makefile
@@ -31,6 +31,3 @@ __pycache__/
 interface/bench_throughput
 # Jeffrey's single-game search test, built by alphazero/Makefile
 alphazero/test_mcts
-# Literature research notes and reports (kept on disk, not in git)
-research_notes/
-reports/

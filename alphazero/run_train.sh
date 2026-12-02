@@ -2,7 +2,7 @@
 # Slurm job: test the AlphaZero search, then train the AlphaZero baseline on an Euler GPU.
 # Submit from the project root with:  sbatch alphazero/run_train.sh
 # Extra options after the script name are passed on to train.py, for example:
-#   sbatch alphazero/run_train.sh --sims 64 --resume results/alphazero_12345/latest.pt
+#   sbatch alphazero/run_train.sh --sims 64 --resume runs/alphazero_12345/latest.pt
 # With the search trees on the GPU as well (az_gpu.cu, 8x8 only):
 #   sbatch alphazero/run_train.sh --gpu-search
 
@@ -16,8 +16,8 @@
 #SBATCH --cpus-per-task=8
 # Stop the job if it runs longer than 42 minutes
 #SBATCH --time=00:42:00
-# Write everything the job prints into results/, named with the job number
-#SBATCH --output=results/az_train_%j.out
+# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+#SBATCH --output=runs/az_train_%j.out
 
 # Stop at the first command that fails
 set -e
@@ -29,6 +29,12 @@ PY="$HOME/envs/warpzero/bin/python"
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 # Go to the project root (the job starts in the folder it was submitted from)
 cd "$SLURM_SUBMIT_DIR"
+# This job's folder: everything it produces goes in here
+RUN="runs/az_train_$SLURM_JOB_ID"
+# Create it
+mkdir -p "$RUN"
+# When the job ends, move the Slurm log into the folder too
+trap 'mv -f "runs/az_train_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 # Print which GPU we got
 nvidia-smi --query-gpu=name,memory.total --format=csv
 # Build the game environment library and the search library
@@ -45,4 +51,6 @@ if [[ " $* " == *" --gpu-search "* ]]; then
 fi
 # Train for 30 minutes: 512 games, 32 simulations per move, a strength check every minute
 "$PY" -u alphazero/train.py --games 512 --sims 32 --time-limit 30 --eval-every 60 \
-    --out "results/alphazero_$SLURM_JOB_ID" "$@"
+    --out "$RUN" "$@"
+# Draw the graphs of this job into its folder (a failure here must not fail the job)
+"$PY" eval/report.py "$RUN" || echo "report failed"

@@ -5,8 +5,8 @@
 # writes a table of Elo against training time and against compute (FLOPs).
 #
 #   Run from the project root:
-#       python eval/rate_checkpoints.py results/tdzero_12345
-#       python eval/rate_checkpoints.py results/tdzero_12345 results/alphazero_67890   (one shared pool)
+#       python eval/rate_checkpoints.py runs/train_12345
+#       python eval/rate_checkpoints.py runs/train_12345 runs/az_train_67890   (one shared pool)
 #
 # How: a random player and every chosen checkpoint play each other (a "round
 # robin"), and elo.py finds the ratings that explain all the results. The

@@ -88,7 +88,7 @@ def parse_args():
     p.add_argument("--eval-every", type=float, default=60, help="seconds between strength checks and checkpoints")   # by time
     p.add_argument("--eval-games", type=int, default=1024, help="games per strength check")              # size of each check
     p.add_argument("--seed", type=int, default=759, help="random seed")                                  # repeatable runs
-    p.add_argument("--out", default="results/tdzero_async", help="folder for the log and the checkpoints")   # where results go
+    p.add_argument("--out", default="runs/tdzero_async", help="folder for the log and the checkpoints")   # where results go
     args = p.parse_args()                                                                                # read them
     # options train.make_net reads, fixed for this trainer (the plain network: those extras did not help)
     args.global_pool, args.value_bins, args.aux = False, 0, 0.0                                          # plain value and policy heads

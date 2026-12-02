@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Slurm job: build Edax (once) and play a trained network against it at a few strengths.
-# Submit from the project root with:  sbatch eval/run_edax.sh results/tdzero_12345/latest.pt
+# Submit from the project root with:  sbatch eval/run_edax.sh runs/tdzero_12345/latest.pt
 
 # Name shown in the queue
 #SBATCH --job-name=othello_edax
@@ -12,8 +12,8 @@
 #SBATCH --cpus-per-task=2
 # Stop the job if it runs longer than 20 minutes
 #SBATCH --time=00:20:00
-# Write everything the job prints into results/, named with the job number
-#SBATCH --output=results/edax_%j.out
+# Write everything the job prints into runs/, named with the job number (moved into the job folder at the end)
+#SBATCH --output=runs/edax_%j.out
 
 # Stop at the first command that fails
 set -e
@@ -29,6 +29,12 @@ EDAX_DIR="$HOME/tools/edax-reversi"
 [ -x "$EDAX_DIR/bin/lEdax-x86-64-v3" ] || make -C "$EDAX_DIR/src" build ARCH=x86-64-v3 CC=gcc OS=linux
 # Go to the project root (the job starts in the folder it was submitted from)
 cd "$SLURM_SUBMIT_DIR"
+# This job's folder: everything it produces goes in here
+RUN="runs/edax_$SLURM_JOB_ID"
+# Create it
+mkdir -p "$RUN"
+# When the job ends, move the Slurm log into the folder too
+trap 'mv -f "runs/edax_$SLURM_JOB_ID.out" "$RUN/job.out"' EXIT
 # Build the environment library that Python loads
 make -C interface libothello_env.so
 # One shown game, so the output proves the square names are translated correctly

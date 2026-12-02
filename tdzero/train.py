@@ -110,7 +110,7 @@ def parse_args():
     p.add_argument("--eval-games", type=int, default=1024, help="games per strength check")              # size of each check
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="cuda or cpu")   # where to run
     p.add_argument("--seed", type=int, default=759, help="random seed")                                  # for repeatable runs
-    p.add_argument("--out", default="results/tdzero", help="folder for the log and the checkpoints")     # where results go
+    p.add_argument("--out", default="runs/tdzero", help="folder for the log and the checkpoints")     # where results go
     p.add_argument("--resume", default="", help="checkpoint file to continue from")                      # to continue a run in a new job
     p.add_argument("--time-limit", type=float, default=0, help="stop cleanly after this many minutes (0 = no limit)")   # for 45-minute jobs
     return p.parse_args()                                                                                # the options as an object

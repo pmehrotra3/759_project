@@ -290,12 +290,23 @@ On Euler, direct GPU-to-GPU copies returned wrong data, so every cross-GPU trans
 | [`interface/`](interface/) | Shared by both agents: Othello engines (CPU and CUDA), the batched environment, the PyTorch bridge, the network, tests and the throughput benchmark. |
 | [`tdzero/`](tdzero/) | WarpZero: TD(λ) targets, the synchronous and asynchronous learners, and their Slurm jobs. |
 | [`alphazero/`](alphazero/) | The AlphaZero baseline: single-game and batched MCTS, training, and tests against an exact endgame solver. |
-| [`eval/`](eval/) | Matches, Elo pools, compute counting, head-to-head comparisons, the Edax engine and ladder, and plots. |
+| [`eval/`](eval/) | Matches, Elo pools, compute counting, head-to-head comparisons, the Edax engine and ladder, and the per-run graph page. |
 | [`docs/`](docs/) | The figures in this README and the script that draws them. |
 | [`index.html`](index.html) | The results page. |
 | [`sync_to_euler.sh`](sync_to_euler.sh) | Copies the code to the cluster and brings job results back. |
+| `runs/` | One folder per job, written by the jobs themselves. Not tracked in git. |
 
-Job outputs go to `results/`, which is not tracked in git.
+Every Slurm job makes its own folder, `runs/<kind>_<job id>/`, and everything it produces goes in there:
+
+| File | Written by |
+|---|---|
+| `job.out` | Slurm: everything the job printed. |
+| `log.csv`, `checkpoint_*.pt`, `latest.pt` | Training: one log row per update, and the saved networks. |
+| `elo.csv` | `eval/rate_checkpoints.py`: Elo of each checkpoint. |
+| `head_to_head.csv`, `ladder.csv` | The comparison and Edax ladder jobs. |
+| `results.html` | `eval/report.py`: a page of graphs for that run, and nothing else. Open it in a browser. |
+
+Jobs that train several settings in a row (sweeps, scaling, speed-ups) put each setting in a sub-folder, and their `results.html` draws all of them on the same axes. The written results live in this README.
 
 ---
 
@@ -314,7 +325,7 @@ To send the code to Euler and bring results back:
 
 ```bash
 ./sync_to_euler.sh        # send the code to ~/759_project on Euler
-./sync_to_euler.sh pull   # bring logs and Elo tables back into results/
+./sync_to_euler.sh pull   # bring the run folders back into runs/ (logs, tables and graph pages; no checkpoints)
 ```
 
 Submit every job from the project root:
@@ -328,9 +339,10 @@ Submit every job from the project root:
 | Train asynchronous WarpZero, 12×12 (learner + 1 actor GPU) | `sbatch tdzero/run_async_train.sh` |
 | Asynchronous speed on 1, 2 and 4 GPUs | `sbatch tdzero/run_async.sh --minibatch 512` |
 | Train AlphaZero (512 games, 32 simulations) | `sbatch alphazero/run_train.sh --board-size 12` |
-| Compare two runs (shared Elo pool + three head-to-head matches) | `sbatch eval/run_compare.sh results/WARPZERO_RUN results/ALPHAZERO_RUN` |
-| Edax ladder over a run's checkpoints | `sbatch eval/run_ladder.sh results/RUN --max-checkpoints 6 --games 100` |
+| Compare two runs (shared Elo pool + three head-to-head matches) | `sbatch eval/run_compare.sh runs/WARPZERO_RUN runs/ALPHAZERO_RUN` |
+| Edax ladder over a run's checkpoints | `sbatch eval/run_ladder.sh runs/RUN --max-checkpoints 6 --games 100` |
 | Measure each training speed switch | `sbatch tdzero/run_speedups.sh` |
+| Redraw a run's graph page by hand | `python eval/report.py runs/RUN` |
 | Redraw the README figures | `python docs/make_figures.py` |
 
 `run_train.sh` turns on `--amp --graph --overlap` by default. To train on a different board, add `--board-size 10` (or 6, or 12). Edax is downloaded and built by the first Edax job.

@@ -5,7 +5,7 @@
 # the Edax engine, on a ladder of increasing difficulty.
 #
 #   Run from the project root (Edax built by eval/run_edax.sh), for example:
-#       python eval/edax_ladder.py results/tdzero_12345 results/alphazero_67890 --out results/ladder.csv
+#       python eval/edax_ladder.py runs/train_12345 runs/az_train_67890 --out runs/ladder_1/ladder.csv
 #
 # The ladder: play --games games against Edax at level 0 (Edax's own
 # evaluation, no lookahead), then level 1 (looks 1 move ahead), 2, 3, ...
@@ -128,7 +128,7 @@ def main():
     p.add_argument("--sims", type=int, default=0, help="search simulations at play time (0 = network only)")   # optional search
     p.add_argument("--edax", default=DEFAULT_EDAX, help="path of the Edax program")                      # where Edax is
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="cuda or cpu")   # where the network runs
-    p.add_argument("--out", default="results/edax_ladder.csv", help="CSV file for the results")          # where the table goes
+    p.add_argument("--out", default="runs/edax_ladder.csv", help="CSV file for the results")          # where the table goes
     args = p.parse_args()                                             # read the options
     torch.manual_seed(759)                                            # same random openings every run
 
