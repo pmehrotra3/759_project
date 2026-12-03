@@ -20,7 +20,7 @@
 #
 # It uses the SAME network as WarpZero (interface/net.py) and writes the SAME
 # log and checkpoint format (log.csv, checkpoint_*.pt with update / seconds /
-# steps / flops), so eval/rate_checkpoints.py and eval/plots.py work on both.
+# steps / flops), so eval/rate_checkpoints.py and eval/report.py work on both.
 # ---------------------------------------------------------------------------
 import argparse   # command-line options
 import csv        # writing the log file
