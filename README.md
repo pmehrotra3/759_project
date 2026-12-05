@@ -331,6 +331,7 @@ Every Slurm job makes its own folder, `runs/<kind>_<job id>/`, and everything it
 |---|---|
 | `job.out` | Slurm: everything the job printed. |
 | `log.csv`, `checkpoint_*.pt`, `latest.pt` | Training: one log row per update, and the saved networks. |
+| `profile.csv`, `trace.json` | Training with `--profile` / `--profile-trace N` ([`interface/profiler.py`](interface/profiler.py)): the CPU and GPU time of every phase of every step, and a full trace of N steps (open it at [ui.perfetto.dev](https://ui.perfetto.dev)). |
 | `elo.csv` | `eval/rate_checkpoints.py`: Elo of each checkpoint. |
 | `head_to_head.csv`, `ladder.csv` | The comparison and Edax ladder jobs. |
 | `results.html` | `eval/report.py`: a page of graphs for that run, and nothing else. Open it in a browser. |
@@ -371,6 +372,8 @@ Submit every job from the project root:
 | Compare two runs (shared Elo pool + three head-to-head matches) | `sbatch eval/run_compare.sh runs/WARPZERO_RUN runs/ALPHAZERO_RUN` |
 | Edax ladder over a run's checkpoints | `sbatch eval/run_ladder.sh runs/RUN --max-checkpoints 6 --games 100` |
 | Measure each training speed switch | `sbatch tdzero/run_speedups.sh` |
+| Profile both agents phase by phase (CPU and GPU time, memory, a trace) | `sbatch eval/run_profile.sh` |
+| Profile any single training run | add `--profile` (and optionally `--profile-trace 3`) to its options |
 | Redraw a run's graph page by hand | `python eval/report.py runs/RUN` |
 | Redraw the README figures | `python docs/make_figures.py` |
 

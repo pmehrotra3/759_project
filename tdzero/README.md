@@ -22,6 +22,7 @@ Search-free self-play with an actor-critic trained on TD targets.
 | `--past-frac` | Share of games played against frozen past copies | 0.2 |
 | `--amp`, `--graph`, `--overlap` | 16-bit maths, CUDA graph for play, play on its own stream | on |
 | `--gpus N`, `--sync update` | Local SGD across N GPUs | — |
+| `--profile`, `--profile-trace N` | Time every phase of every update (swap, play, targets, learn, wait) into `profile.csv`; optionally a full trace of N updates into `trace.json`. See `interface/profiler.py`. | off |
 
 These options were tested in the experiments, but are not part of the final setting: `--teacher`, `--augment`, `--global-pool`, `--aux`, `--value-bins`, `--target mean` and `--compile`. The top-level README explains why each was left out.
 

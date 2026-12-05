@@ -42,6 +42,7 @@ from env import OthelloEnv                           # the game environment
 from net import OthelloNet, count_parameters         # the shared network
 from match import NetAgent, RandomAgent, play_match  # for measuring strength against a random player
 from flops import forward_flops                      # FLOPs of one forward pass, for compute counting
+from profiler import Profiler                        # per-phase timing, with --profile
 
 
 def parse_args():
@@ -101,6 +102,12 @@ def parse_args():
     p.add_argument("--out", default="runs/alphazero", help="folder for the log and the checkpoints")
     # continue in a new job
     p.add_argument("--resume", default="", help="checkpoint file to continue from")
+    # where the time goes (interface/profiler.py)
+    p.add_argument("--profile", action="store_true",
+                   help="time every phase of every move step on the CPU and GPU, into profile.csv")
+    # a full kernel-level trace of a few move steps
+    p.add_argument("--profile-trace", type=int, default=0,
+                   help="also record a PyTorch trace of this many move steps into trace.json (implies --profile)")
 
     return p.parse_args()                                             # the options as an object
 
@@ -199,6 +206,8 @@ def main():
         log.writerow(["update", "seconds", "games", "steps", "games_per_s", "steps_per_s",   # WarpZero's columns
                       "policy_loss", "value_loss", "entropy", "score_vs_random"])            # learning and strength
 
+    # per-phase timing (does nothing unless --profile or --profile-trace is given)
+    prof = Profiler(args.out, device, enabled=args.profile, trace_steps=args.profile_trace)
     run_start = time.perf_counter()                                  # when this job started
     next_eval = state["seconds"] + args.eval_every                   # training time at which to check strength next
     move_step = 0                                                    # move steps in this job
@@ -206,47 +215,58 @@ def main():
 
     while True:                                                      # one pass = one move in every game
         t0 = time.perf_counter()                                     # start timing this move step
+        prof.start_step()                                            # and the profiler's step
 
         # ---- 1. SEARCH from every game's current position ----
-        evals_before = search.evaluations                            # to count this step's network work
-        visits = search.run(env.obs, add_noise=True)                 # visit counts [G, 65], with root noise
-        pi = visits / visits.sum(dim=1, keepdim=True)                # the search's opinion, as probabilities
+        with prof.phase("search"):                                   # timed as SEARCH
+            evals_before = search.evaluations                            # to count this step's network work
+            net_before = getattr(search, "net_seconds", 0.0)             # to split the search time (--profile)
+            t_search = time.perf_counter()                               # when the search started
+            visits = search.run(env.obs, add_noise=True)                 # visit counts [G, 65], with root noise
+            pi = visits / visits.sum(dim=1, keepdim=True)                # the search's opinion, as probabilities
+            if hasattr(search, "net_seconds"):                           # the CPU-tree search times its network calls
+                net_s = search.net_seconds - net_before                  # this step's network time
+                prof.add("search.net", net_s)                            # part of SEARCH: batched network evaluations
+                prof.add("search.tree", time.perf_counter() - t_search - net_s)   # part of SEARCH: everything else
 
         # ---- 2. PLAY: sampled early in the game, most-visited move later ----
-        sampled = torch.multinomial(pi, 1).squeeze(1)                # a move drawn in proportion to the visits
-        greedy = pi.argmax(dim=1)                                    # the most-visited move
-        actions = torch.where((ply < args.temp_moves).to(pi.device), sampled, greedy)   # which one each game uses
+        with prof.phase("record"):                                   # timed as RECORD: pick moves, copy positions
+            sampled = torch.multinomial(pi, 1).squeeze(1)                # a move drawn in proportion to the visits
+            greedy = pi.argmax(dim=1)                                    # the most-visited move
+            actions = torch.where((ply < args.temp_moves).to(pi.device), sampled, greedy)   # which one each game uses
 
-        # remember the position as CPU copies: one copy per move from the GPU (or the same copy .clone() made on the CPU)
-        obs_now = env.obs.to("cpu", copy=True)                       # the positions
-        mask_now = env.mask.bool().to("cpu", copy=True)              # their legal actions
-        side_now = env.side.to("cpu", copy=True)                     # who was to move
-        pi = pi.cpu()                                                # the search targets, next to the positions
-        for i in range(G):                                           # every game
-            history[i].append((obs_now[i], mask_now[i], pi[i], int(side_now[i])))   # remember its position and target
-        env.step(actions)                                            # play the moves
-        ply += 1                                                     # one more move in every game
+            # remember the position as CPU copies: one copy per move from the GPU (or the same copy .clone() made on the CPU)
+            obs_now = env.obs.to("cpu", copy=True)                       # the positions
+            mask_now = env.mask.bool().to("cpu", copy=True)              # their legal actions
+            side_now = env.side.to("cpu", copy=True)                     # who was to move
+            pi = pi.cpu()                                                # the search targets, next to the positions
+            for i in range(G):                                           # every game
+                history[i].append((obs_now[i], mask_now[i], pi[i], int(side_now[i])))   # remember its position and target
+        with prof.phase("step"):                                     # timed as STEP: the game kernel
+            env.step(actions)                                            # play the moves
+            ply += 1                                                     # one more move in every game
 
         # ---- label finished games and put them in the buffer ----
-        finished = 0                                                 # games that ended on this step
-        done_now, reward_now = env.done.cpu(), env.reward.cpu()      # which games ended and how (one read per move)
-        for i in torch.nonzero(done_now).flatten().tolist():         # every game that just ended
-            last_mover = int(side_now[i])                            # who made the final move
-            result = float(reward_now[i])                            # final result, seen by that player
-            obs_g = torch.stack([h[0] for h in history[i]])          # every position of the game
-            mask_g = torch.stack([h[1] for h in history[i]])         # their legal actions
-            pi_g = torch.stack([h[2] for h in history[i]])           # their search targets
-            z_list = []                                              # the result seen by each position's mover
-            for h in history[i]:                                     # every position of the game
-                if h[3] == last_mover:                               # the final mover was to move here
-                    z_list.append(result)                            # so the result is theirs as it is
-                else:                                                # the other player was to move
-                    z_list.append(-result)                           # so flip the sign
-            z_g = torch.tensor(z_list)                               # as one tensor
-            buffer.add(obs_g, mask_g, pi_g, z_g)                     # into the replay buffer
-            history[i] = []                                          # the slot has restarted with a new game
-            ply[i] = 0                                               # the new game is at move 0
-            finished += 1                                            # count it
+        with prof.phase("label"):                                    # timed as LABEL: finished games -> buffer
+            finished = 0                                                 # games that ended on this step
+            done_now, reward_now = env.done.cpu(), env.reward.cpu()      # which games ended and how (one read per move)
+            for i in torch.nonzero(done_now).flatten().tolist():         # every game that just ended
+                last_mover = int(side_now[i])                            # who made the final move
+                result = float(reward_now[i])                            # final result, seen by that player
+                obs_g = torch.stack([h[0] for h in history[i]])          # every position of the game
+                mask_g = torch.stack([h[1] for h in history[i]])         # their legal actions
+                pi_g = torch.stack([h[2] for h in history[i]])           # their search targets
+                z_list = []                                              # the result seen by each position's mover
+                for h in history[i]:                                     # every position of the game
+                    if h[3] == last_mover:                               # the final mover was to move here
+                        z_list.append(result)                            # so the result is theirs as it is
+                    else:                                                # the other player was to move
+                        z_list.append(-result)                           # so flip the sign
+                z_g = torch.tensor(z_list)                               # as one tensor
+                buffer.add(obs_g, mask_g, pi_g, z_g)                     # into the replay buffer
+                history[i] = []                                          # the slot has restarted with a new game
+                ply[i] = 0                                               # the new game is at move 0
+                finished += 1                                            # count it
         flops = (search.evaluations - evals_before) * f_pos          # network FLOPs spent searching on this step
 
         if args.lr_decay and args.time_limit:                        # lower the learning rate as the run goes on
@@ -255,24 +275,26 @@ def main():
                 group["lr"] = args.lr * max(0.1, 1.0 - done_frac)    # linearly down to 10%
 
         # ---- 3. LEARN from random positions of finished games ----
-        if buffer.count >= args.min_buffer:                          # enough data to start
-            net.train()                                              # training mode
-            for _ in range(args.train_steps):                        # gradient steps per move step
-                obs_b, mask_b, pi_b, z_b = buffer.sample(args.batch, device)   # a random batch
-                logits, value = net(obs_b)                           # forward pass
-                log_p = F.log_softmax(logits.masked_fill(~mask_b, float("-inf")), dim=1)   # legal-only log-probs
-                policy_loss = -(pi_b * log_p.masked_fill(~mask_b, 0.0)).sum(dim=1).mean()   # cross-entropy towards pi
-                value_loss = F.mse_loss(value, z_b)                  # squared error towards the real result
-                optimizer.zero_grad(set_to_none=True)                # forget the old gradients
-                (policy_loss + value_loss).backward()                # new gradients
-                optimizer.step()                                     # change the weights
-                policy_loss, value_loss = policy_loss.detach(), value_loss.detach()   # keep only the numbers
-                state["update"] += 1                                 # one more weight update
-                flops += 3 * args.batch * f_pos                      # forward + backward (counted as 2 forwards)
+        with prof.phase("learn", when=buffer.count >= args.min_buffer):   # timed as LEARN, once it starts
+            if buffer.count >= args.min_buffer:                          # enough data to start
+                net.train()                                              # training mode
+                for _ in range(args.train_steps):                        # gradient steps per move step
+                    obs_b, mask_b, pi_b, z_b = buffer.sample(args.batch, device)   # a random batch
+                    logits, value = net(obs_b)                           # forward pass
+                    log_p = F.log_softmax(logits.masked_fill(~mask_b, float("-inf")), dim=1)   # legal-only log-probs
+                    policy_loss = -(pi_b * log_p.masked_fill(~mask_b, 0.0)).sum(dim=1).mean()   # cross-entropy towards pi
+                    value_loss = F.mse_loss(value, z_b)                  # squared error towards the real result
+                    optimizer.zero_grad(set_to_none=True)                # forget the old gradients
+                    (policy_loss + value_loss).backward()                # new gradients
+                    optimizer.step()                                     # change the weights
+                    policy_loss, value_loss = policy_loss.detach(), value_loss.detach()   # keep only the numbers
+                    state["update"] += 1                                 # one more weight update
+                    flops += 3 * args.batch * f_pos                      # forward + backward (counted as 2 forwards)
 
         # ---- bookkeeping ----
         if device.type == "cuda":                                    # make the timing honest
-            torch.cuda.synchronize()                                 # wait for the GPU
+            with prof.phase("wait", gpu=False):                      # timed as WAIT: Python idle until the GPU is done
+                torch.cuda.synchronize()                             # wait for the GPU
         dt = time.perf_counter() - t0                                # time this move step took
         move_step += 1                                               # one more move step in this job
         state["games"] += finished                                   # total games finished
@@ -286,21 +308,23 @@ def main():
         stop = ((args.max_moves and move_step >= args.max_moves)
                 or (args.time_limit and used_min > args.time_limit))
         if state["seconds"] >= next_eval or stop:                    # time for a strength check and a checkpoint
-            # network alone (no search) vs random
-            r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, device,
-                           board_size=args.board_size)
-            score = r["score"]                                       # wins + half the draws, as a fraction
-            print(f"  {state['seconds']:7.1f} s: vs random {r['wins']} wins, {r['draws']} draws, "
-                  f"{r['losses']} losses (score {score:.3f}) | buffer {buffer.count}", flush=True)   # show it
-            # keep this version of the network
-            save_checkpoint(os.path.join(args.out, f"checkpoint_{state['update']:06d}.pt"),
-                            net, optimizer, state, args)
-            next_eval = state["seconds"] + args.eval_every           # when to check again
+            with prof.phase("eval"):                                     # timed as EVAL (not training time)
+                # network alone (no search) vs random
+                r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, device,
+                               board_size=args.board_size)
+                score = r["score"]                                       # wins + half the draws, as a fraction
+                print(f"  {state['seconds']:7.1f} s: vs random {r['wins']} wins, {r['draws']} draws, "
+                      f"{r['losses']} losses (score {score:.3f}) | buffer {buffer.count}", flush=True)   # show it
+                # keep this version of the network
+                save_checkpoint(os.path.join(args.out, f"checkpoint_{state['update']:06d}.pt"),
+                                net, optimizer, state, args)
+                next_eval = state["seconds"] + args.eval_every           # when to check again
 
         log.writerow([state["update"], f"{state['seconds']:.2f}", state["games"], state["steps"],   # progress
                       f"{finished / dt:.1f}", f"{G / dt:.1f}",                        # games/s and moves/s
                       f"{float(policy_loss):.5f}", f"{float(value_loss):.5f}", "", score])   # losses, strength
         log_file.flush()                                             # make sure the line is on disk
+        prof.end_step()                                              # this move step's times -> profile.csv
         if move_step % 20 == 0:                                      # a progress line now and then
             print(f"move step {move_step:5d} | {G / dt:7.0f} moves/s | updates {state['update']:6d} | "
                   f"policy {float(policy_loss):.4f} | value {float(value_loss):.4f}", flush=True)   # speed, learning
@@ -309,6 +333,7 @@ def main():
 
     save_checkpoint(os.path.join(args.out, "latest.pt"), net, optimizer, state, args)   # always leave a checkpoint
     log_file.close()                                                 # finish the log
+    prof.close()                                                     # finish profile.csv and print where the time went
     print(f"done: {state['update']} updates, {state['games']} games, {state['steps']} moves, "
           f"{state['seconds']:.1f} s, {state['flops']:.3e} FLOPs")   # totals
     print(f"average speed: {state['steps'] / max(state['seconds'], 1e-9):.0f} moves/s")   # comparable with WarpZero

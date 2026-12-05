@@ -68,6 +68,7 @@ from net import (OthelloNet, sample_actions, masked_log_probs, policy_entropy,
                  count_parameters, hl_gauss_loss)
 # For measuring strength against a random player
 from match import NetAgent, RandomAgent, play_match
+from profiler import Profiler                        # per-phase timing, with --profile
 from targets import lambda_targets                   # the TD(lambda) targets
 
 
@@ -187,6 +188,12 @@ def parse_args():
     # For 45-minute jobs
     p.add_argument("--time-limit", type=float, default=0,
                    help="stop cleanly after this many minutes (0 = no limit)")
+    # Where the time goes (interface/profiler.py)
+    p.add_argument("--profile", action="store_true",
+                   help="time every phase of every update on the CPU and GPU, into profile.csv")
+    # A full kernel-level trace of a few updates
+    p.add_argument("--profile-trace", type=int, default=0,
+                   help="also record a PyTorch trace of this many updates into trace.json (implies --profile)")
 
     return p.parse_args()                                                # the options as an object
 
@@ -344,8 +351,13 @@ class Worker:
         # The position after the last step (needed for the targets)
         buf.obs[self.args.rollout].copy_(env.obs)
 
-    def start_play(self):
-        """Queue the PLAY phase on the GPU. Returns straight away; the GPU does the work in the background."""
+    def start_play(self, prof=None):
+        """Queue the PLAY phase on the GPU. Returns straight away; the GPU does the work in the background.
+        prof: the Profiler, which times the phase on the stream it really runs on."""
+        if prof is not None:             # profiling this update
+            timed = prof.phase("play")   # timers stamped on the stream current inside the 'with'
+        else:                            # the first rollout, before the loop
+            timed = contextlib.nullcontext()   # not timed
         with self.on_device():           # this worker's GPU
             if self.graph is not None:   # the play phase was recorded
                 run = self.graph.replay  # one replay call does it all
@@ -353,13 +365,15 @@ class Worker:
                 run = self._play_steps   # the normal Python loop
 
             if self.stream is None:      # not overlapping
-                run()                    # queue it on the normal stream, in front of LEARN
+                with timed:              # timed on the normal stream
+                    run()                # queue it on the normal stream, in front of LEARN
                 return                   # done
             # First let SWAP (on the normal stream) finish
             self.stream.wait_stream(torch.cuda.current_stream(self.device))
             # Everything in here goes to the actor's own stream...
             with torch.cuda.stream(self.stream):
-                run()                    # ...so the GPU is free to interleave it with LEARN
+                with timed:              # ...timers included, so the GPU time is PLAY's own...
+                    run()                # ...and the GPU is free to interleave it with LEARN
 
     def swap(self):
         """SWAP: hand the finished rollout to the learner and the newest weights to the actor."""
@@ -718,19 +732,23 @@ def main():
     for w in workers:                                  # wait until those rollouts
         w.wait()                                       # are complete
 
+    # Per-phase timing (does nothing unless --profile or --profile-trace is given)
+    prof = Profiler(args.out, devices[0], enabled=args.profile, trace_steps=args.profile_trace)
     run_start = time.perf_counter()                    # when this job started
     first_update = state["update"]                     # where this job started counting
     rates = []                                         # moves/s of every update in this job
     while state["update"] < args.updates:              # one pass of this loop = one weight update
         t0 = time.perf_counter()                       # start timing this update
+        prof.start_step()                              # and the profiler's step
         # Training mode (normalisation layers use batch statistics)
         net.train()
 
-        for w in workers:                              # 1. SWAP on every device
-            w.swap()                                   # rollout -> learner, newest weights -> actor
+        with prof.phase("swap"):                      # timed as SWAP
+            for w in workers:                              # 1. SWAP on every device
+                w.swap()                                   # rollout -> learner, newest weights -> actor
         for w in workers:                              # 2. PLAY on every device
             # Queued; the GPUs work on it while Python carries on
-            w.start_play()
+            w.start_play(prof)
 
         if args.lr_decay:                              # lower the learning rate as the run goes on
             if args.time_limit:                        # the run is measured in minutes
@@ -745,105 +763,118 @@ def main():
 
         # 3. LEARN with many small steps, on every GPU
         if many_steps:
-            for w in workers:                          # every GPU...
-                w.prepare_minibatches()                # ...fixes the targets for its own rollout
+            with prof.phase("targets"):               # timed as TARGETS
+                for w in workers:                          # every GPU...
+                    w.prepare_minibatches()                # ...fixes the targets for its own rollout
             size = (N * T) // args.minibatches         # positions per GPU per optimizer step
             # Policy+value passes, then value-only passes (PPG)
             passes = [False] * args.epochs + [True] * args.value_epochs
-            for value_only in passes:                  # passes over the rollouts
-                orders = [w.new_order() for w in workers]   # a fresh random order on every GPU
-                for k in range(args.minibatches):      # one optimizer step per minibatch
-                    # Gradients on every GPU, each with its own 16-bit scaler
-                    parts = [w.minibatch_grad(o[k * size:(k + 1) * size], sc, value_only)
-                             for w, o, sc in zip(workers, orders, scalers)]
+            with prof.phase("learn"):                 # timed as LEARN
+                for value_only in passes:                  # passes over the rollouts
+                    orders = [w.new_order() for w in workers]   # a fresh random order on every GPU
+                    for k in range(args.minibatches):      # one optimizer step per minibatch
+                        # Gradients on every GPU, each with its own 16-bit scaler
+                        parts = [w.minibatch_grad(o[k * size:(k + 1) * size], sc, value_only)
+                                 for w, o, sc in zip(workers, orders, scalers)]
 
-                    # Average the GPUs' gradients at every step
-                    if args.sync == "step" and gpus > 1:
-                        # The first GPU's gradients, on the CPU
-                        total = parameters_to_vector([p.grad for p in net.parameters()]).cpu()
-                        for w in workers[1:]:          # every other GPU
-                            # ONE copy each, through the CPU, added on
-                            total += parameters_to_vector(
-                                [p.grad for p in w.learner.parameters()]).cpu()
-                        # The average, written back into the first GPU's gradients
-                        vector_to_parameters((total / gpus).to(devices[0]),
-                                             [p.grad for p in net.parameters()])
-                        # Only the first GPU's network takes the step...
-                        stepping = [(net, optimizers[0], scalers[0])]
-                    else:                          # or every GPU steps on its own (--sync update)
-                        # Every GPU steps on its own
-                        stepping = [(w.learner, o, sc)
-                                    for w, o, sc in zip(workers, optimizers, scalers)]
+                        # Part of LEARN, timed only when gradients really travel between GPUs
+                        with prof.phase("learn.sync", when=args.sync == "step" and gpus > 1):
+                            # Average the GPUs' gradients at every step
+                            if args.sync == "step" and gpus > 1:
+                                # The first GPU's gradients, on the CPU
+                                total = parameters_to_vector([p.grad for p in net.parameters()]).cpu()
+                                for w in workers[1:]:          # every other GPU
+                                    # ONE copy each, through the CPU, added on
+                                    total += parameters_to_vector(
+                                        [p.grad for p in w.learner.parameters()]).cpu()
+                                # The average, written back into the first GPU's gradients
+                                vector_to_parameters((total / gpus).to(devices[0]),
+                                                     [p.grad for p in net.parameters()])
+                                # Only the first GPU's network takes the step...
+                                stepping = [(net, optimizers[0], scalers[0])]
+                            else:                          # or every GPU steps on its own (--sync update)
+                                # Every GPU steps on its own
+                                stepping = [(w.learner, o, sc)
+                                            for w, o, sc in zip(workers, optimizers, scalers)]
 
-                    for model, opt, sc in stepping:    # take the step(s)
-                        # Undo the 16-bit scaling before measuring the gradients
-                        sc.unscale_(opt)
-                        # Limit their size
-                        torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
-                        sc.step(opt)                   # change the weights
-                        sc.update()                    # let the scaler adjust itself
-                    if args.sync == "step" and gpus > 1:   # ...and every GPU gets its new weights
-                        # The new weights, on the CPU
-                        weights = parameters_to_vector(net.parameters()).detach().cpu()
-                        for w in workers[1:]:          # every other GPU
-                            copy_vector_into(weights.to(w.device), w.learner)   # ONE copy each
-                    # Count the step
-                    state["optimizer_steps"] = state.get("optimizer_steps", 0) + 1
+                        for model, opt, sc in stepping:    # take the step(s)
+                            # Undo the 16-bit scaling before measuring the gradients
+                            sc.unscale_(opt)
+                            # Limit their size
+                            torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
+                            sc.step(opt)                   # change the weights
+                            sc.update()                    # let the scaler adjust itself
+                        # Part of LEARN: new weights to every GPU (timed only when that happens)
+                        with prof.phase("learn.sync", when=args.sync == "step" and gpus > 1):
+                            if args.sync == "step" and gpus > 1:   # ...and every GPU gets its new weights
+                                # The new weights, on the CPU
+                                weights = parameters_to_vector(net.parameters()).detach().cpu()
+                                for w in workers[1:]:          # every other GPU
+                                    copy_vector_into(weights.to(w.device), w.learner)   # ONE copy each
+                        # Count the step
+                        state["optimizer_steps"] = state.get("optimizer_steps", 0) + 1
 
             # Local steps: average the weights once per update
-            if args.sync == "update" and gpus > 1:
-                # The first GPU's weights, on the CPU
-                total = parameters_to_vector(net.parameters()).detach().cpu()
-                for w in workers[1:]:                  # every other GPU
-                    # ONE copy each, through the CPU, added on
-                    total += parameters_to_vector(w.learner.parameters()).detach().cpu()
-                average = total / gpus                 # the mean of all GPUs' weights
-                for w in workers:                      # every GPU (the first one included)
-                    copy_vector_into(average.to(w.device), w.learner)   # takes the average
+            # Timed as SYNC when the weights really are averaged over the GPUs
+            with prof.phase("sync", when=args.sync == "update" and gpus > 1):
+                if args.sync == "update" and gpus > 1:
+                    # The first GPU's weights, on the CPU
+                    total = parameters_to_vector(net.parameters()).detach().cpu()
+                    for w in workers[1:]:                  # every other GPU
+                        # ONE copy each, through the CPU, added on
+                        total += parameters_to_vector(w.learner.parameters()).detach().cpu()
+                    average = total / gpus                 # the mean of all GPUs' weights
+                    for w in workers:                      # every GPU (the first one included)
+                        copy_vector_into(average.to(w.device), w.learner)   # takes the average
             # Last step's losses, and the finished games, per GPU
             stats = [(p[0], p[1], p[2], w.data.dones.sum()) for p, w in zip(parts, workers)]
             # Time to save a past copy
             if args.past_frac > 0 and state["update"] % args.snapshot_every == 0:
-                for w in workers:                      # on every GPU
-                    # Keep the current network as a future opponent
-                    w.add_snapshot()
+                with prof.phase("snapshot"):          # timed as SNAPSHOT
+                    for w in workers:                  # on every GPU
+                        # Keep the current network as a future opponent
+                        w.add_snapshot()
         else:                                      # 3. LEARN with one step per update (the old way)
-            for w in workers:                          # forget the gradients of the last update
-                w.learner.zero_grad(set_to_none=True)  # on every replica
-            # LEARN on every device (also queued, device by device)
-            stats = [w.learn(scaler) for w in workers]
-            state["optimizer_steps"] = state.get("optimizer_steps", 0) + 1   # one step per update
+            with prof.phase("learn"):                 # timed as LEARN
+                for w in workers:                          # forget the gradients of the last update
+                    w.learner.zero_grad(set_to_none=True)  # on every replica
+                # LEARN on every device (also queued, device by device)
+                stats = [w.learn(scaler) for w in workers]
+                state["optimizer_steps"] = state.get("optimizer_steps", 0) + 1   # one step per update
 
-        # Bring the other GPUs' gradients to the first one (one-step path)
-        if gpus > 1 and not many_steps:
-            # The first GPU's gradients as ONE long vector
-            total = parameters_to_vector([p.grad for p in net.parameters()])
-            for w in workers[1:]:                      # every other GPU
-                # Its gradients as one long vector
-                flat = parameters_to_vector([p.grad for p in w.learner.parameters()])
-                # ONE copy, routed through the CPU (see the note at the top), then add
-                total = total + flat.cpu().to(devices[0])
-            # Write the average back into the gradients
-            vector_to_parameters(total / gpus, [p.grad for p in net.parameters()])
-        # (the many-steps path has already changed the weights)
-        if not many_steps:
-            # Undo the 16-bit scaling before measuring the gradient size
-            scaler.unscale_(optimizer)
-            # Limit the gradient size
-            torch.nn.utils.clip_grad_norm_(net.parameters(), args.grad_clip)
-            scaler.step(optimizer)                     # change the weights
-            scaler.update()                            # let the scaler adjust itself
-        # Give every other GPU the new weights (one-step path)
-        if gpus > 1 and not many_steps:
-            # All the weights as ONE long vector, brought to the CPU
-            weights = parameters_to_vector(net.parameters()).detach().cpu()
-            for w in workers[1:]:                      # every other GPU
-                # ONE copy CPU -> GPU, then written into its replica
-                vector_to_parameters(weights.to(w.device), w.learner.parameters())
+        # The rest of the one-step path's LEARN (nothing happens here on the many-steps path)
+        with prof.phase("learn", when=not many_steps):
+            # Bring the other GPUs' gradients to the first one (one-step path)
+            if gpus > 1 and not many_steps:
+                # The first GPU's gradients as ONE long vector
+                total = parameters_to_vector([p.grad for p in net.parameters()])
+                for w in workers[1:]:                      # every other GPU
+                    # Its gradients as one long vector
+                    flat = parameters_to_vector([p.grad for p in w.learner.parameters()])
+                    # ONE copy, routed through the CPU (see the note at the top), then add
+                    total = total + flat.cpu().to(devices[0])
+                # Write the average back into the gradients
+                vector_to_parameters(total / gpus, [p.grad for p in net.parameters()])
+            # (the many-steps path has already changed the weights)
+            if not many_steps:
+                # Undo the 16-bit scaling before measuring the gradient size
+                scaler.unscale_(optimizer)
+                # Limit the gradient size
+                torch.nn.utils.clip_grad_norm_(net.parameters(), args.grad_clip)
+                scaler.step(optimizer)                     # change the weights
+                scaler.update()                            # let the scaler adjust itself
+            # Give every other GPU the new weights (one-step path)
+            if gpus > 1 and not many_steps:
+                # All the weights as ONE long vector, brought to the CPU
+                weights = parameters_to_vector(net.parameters()).detach().cpu()
+                for w in workers[1:]:                      # every other GPU
+                    # ONE copy CPU -> GPU, then written into its replica
+                    vector_to_parameters(weights.to(w.device), w.learner.parameters())
 
-        for w in workers:                              # the end of the update:
-            # Wait until every GPU has finished PLAY and LEARN
-            w.wait()
+        with prof.phase("wait", gpu=False):           # timed as WAIT: Python idle until the GPU is done
+            for w in workers:                              # the end of the update:
+                # Wait until every GPU has finished PLAY and LEARN
+                w.wait()
 
         # ---- bookkeeping ----
         policy_loss = sum(float(s[0]) for s in stats) / gpus   # average over the GPUs
@@ -865,22 +896,24 @@ def main():
         # The final update always gets a strength check
         is_last = u == args.updates
         if args.eval_every and (u % args.eval_every == 0 or is_last):   # time for a strength check
-            # The network against a random player
-            r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, devices[0],
-                           board_size=args.board_size)
-            score = r["score"]                         # wins + half the draws, as a fraction
-            # Show the result
-            print(f"  update {u}: vs random  {r['wins']} wins, {r['draws']} draws, "
-                  f"{r['losses']} losses  (score {score:.3f})")
-            # Keep this version
-            save_checkpoint(os.path.join(args.out, f"checkpoint_{u:06d}.pt"),
-                            net, optimizer, state, args)
+            with prof.phase("eval"):                  # timed as EVAL (not training time)
+                # The network against a random player
+                r = play_match(NetAgent(net, greedy=True), RandomAgent(), args.eval_games, devices[0],
+                               board_size=args.board_size)
+                score = r["score"]                         # wins + half the draws, as a fraction
+                # Show the result
+                print(f"  update {u}: vs random  {r['wins']} wins, {r['draws']} draws, "
+                      f"{r['losses']} losses  (score {score:.3f})")
+                # Keep this version
+                save_checkpoint(os.path.join(args.out, f"checkpoint_{u:06d}.pt"),
+                                net, optimizer, state, args)
 
         # The log row: progress and games/s, then moves/s and losses, then entropy and strength
         log.writerow([u, f"{state['seconds']:.2f}", state["games"], state["steps"],
                       f"{finished / dt:.1f}", f"{moves_per_update / dt:.1f}",
                       f"{policy_loss:.5f}", f"{value_loss:.5f}", f"{entropy:.4f}", score])
         log_file.flush()                               # make sure the line is on disk
+        prof.end_step()                                # this update's times -> profile.csv
         if u % 10 == 0 or is_last:                     # print a progress line every 10 updates
             # Speed, then learning, then how many weight changes so far
             print(f"update {u:5d} | {moves_per_update / dt:9.0f} moves/s | "
@@ -899,6 +932,7 @@ def main():
     # Always leave a checkpoint to continue from
     save_checkpoint(os.path.join(args.out, "latest.pt"), net, optimizer, state, args)
     log_file.close()                                   # finish the log
+    prof.close()                                       # finish profile.csv and print where the time went
     if len(rates) > 10:                                # enough updates to be picky
         # Leave out the first updates, which include one-time set-up
         steady = rates[5:]
