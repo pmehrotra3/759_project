@@ -1,0 +1,471 @@
+<!doctype html>
+<!--
+  profile_page.html: the template of profile.html, the interactive profile explorer.
+  eval/report.py fills in __TITLE__ and __DATA__ (every step of every run trained with --profile)
+  and writes the page into the run folder, next to results.html.
+
+  What it does:
+    - a timeline of every step, stacked by phase: drag across it to pick a range of steps
+      (double-click resets to "warm-up left out"); the from/to boxes do the same by step number
+    - for the picked steps: headline numbers, an average-per-step bar per phase, and a table with
+      the average, share, how often each phase ran, and its median / 95th percentile / worst time
+    - switches: which run, CPU clock or GPU timers, milliseconds or % of the step
+    - click a phase in a legend or the table to hide it everywhere; click a table heading to sort
+    - every run side by side, and peak GPU memory, when there is more than one run / a GPU
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ · profile</title>
+<style>
+/* light theme: the same tokens as results.html, plus an accent for the switches */
+:root { --bg: #f5f7f6; --panel: #ffffff; --fg: #18201c; --muted: #58635e; --line: #d9e1dc; --accent: #1f7a5c; --on-accent: #ffffff;
+        --colors: #1f7a5c, #b4532a, #3b6ea5, #8a5aa6, #c28a1e, #5b5fc7, #2f8f9d, #a33b5b, #6b7a2e, #d0679d, #4f8c4f, #7a5230; --other: #8a918d; }
+/* dark theme when the system asks for it */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #111614; --panel: #19201d; --fg: #e5ece8; --muted: #9aa6a0; --line: #2b3531; --accent: #3fa07c; --on-accent: #0b0f0d; color-scheme: dark } }
+/* dark theme when the page is forced to dark */
+:root[data-theme="dark"] { --bg: #111614; --panel: #19201d; --fg: #e5ece8; --muted: #9aa6a0; --line: #2b3531; --accent: #3fa07c; --on-accent: #0b0f0d; color-scheme: dark }
+body { margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--fg);
+       font: 14px/1.5 "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif; }
+main { max-width: 1200px; margin: 0 auto; }
+[hidden] { display: none !important; }   /* hidden wins over the flex and grid layouts below */
+h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: var(--muted); margin: 0 0 16px; font-size: 13px; }
+.sub a { color: inherit; }
+/* the switches: one row that wraps on small screens */
+.controls { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; margin: 0 0 14px; }
+.group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lab { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button, .btn { background: var(--panel); color: var(--fg); border: 0; padding: 5px 11px; font: inherit; font-size: 13px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.seg button:disabled { color: var(--muted); cursor: not-allowed; }
+.btn { border: 1px solid var(--line); border-radius: 6px; }
+.btn:hover, .seg button:not(:disabled):not([aria-pressed="true"]):hover { background: var(--bg); }
+select, input[type="number"] { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 13px; }
+input[type="number"] { width: 84px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* headline numbers for the picked steps */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 14px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.kpi .l { color: var(--muted); font-size: 12px; }
+.kpi .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi .d { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* cards */
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 14px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.card.wide { grid-column: 1 / -1; }
+.card h2 { font-size: 14px; margin: 0; }
+.hint { color: var(--muted); font-size: 12px; margin: 2px 0 8px; }
+.chart { position: relative; height: 280px; }
+.chart.timeline { height: 300px; touch-action: none; cursor: crosshair; }
+.note { color: var(--muted); font-size: 13px; padding: 8px 0; }
+/* the table */
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; }
+th button { all: unset; cursor: pointer; }
+th button:focus-visible { outline: 2px solid var(--accent); }
+tr.part td:first-child { padding-left: 30px; color: var(--muted); }
+tr.off td { opacity: 0.4; }
+tr.sum td { font-weight: 600; border-bottom: 0; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
+.phase { all: unset; cursor: pointer; }
+.phase:focus-visible { outline: 2px solid var(--accent); }
+.foot { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+@media (max-width: 600px) { .chart { height: 240px; } .chart.timeline { height: 260px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>__TITLE__</h1>
+  <p class="sub">Where the training time goes, step by step. <a href="results.html">&larr; All graphs</a></p>
+
+  <!-- the switches -->
+  <div class="controls">
+    <div class="group" id="run-group"><span class="lab">Run</span><select id="run" aria-label="Run"></select></div>
+    <div class="group"><span class="lab">Clock</span>
+      <div class="seg" role="group" aria-label="Clock">
+        <button type="button" id="clock-cpu" aria-pressed="true">CPU</button><button type="button" id="clock-gpu" aria-pressed="false">GPU</button>
+      </div></div>
+    <div class="group"><span class="lab">Show</span>
+      <div class="seg" role="group" aria-label="Unit">
+        <button type="button" id="unit-ms" aria-pressed="true">ms</button><button type="button" id="unit-pct" aria-pressed="false">% of step</button>
+      </div></div>
+    <div class="group"><span class="lab">Steps</span>
+      <input type="number" id="from" aria-label="First step"> <span class="lab">to</span> <input type="number" id="to" aria-label="Last step">
+      <button type="button" class="btn" id="steady" title="Leave out the first steps (one-time set-up)">Skip warm-up</button>
+      <button type="button" class="btn" id="whole">Whole run</button>
+    </div>
+  </div>
+
+  <!-- headline numbers for the picked steps -->
+  <div class="kpis" id="kpis"></div>
+
+  <div class="grid">
+    <div class="card wide">
+      <h2>Every step, by phase</h2>
+      <p class="hint" id="timeline-hint">Drag across the chart to pick steps; double-click to reset. Click a phase in the legend to hide it.</p>
+      <div class="chart timeline"><canvas id="timeline"></canvas></div>
+      <div class="note" id="timeline-note" hidden></div>
+    </div>
+    <div class="card" id="breakdown-card">
+      <h2>Picked steps: average per step</h2>
+      <p class="hint" id="breakdown-hint"></p>
+      <div class="chart"><canvas id="breakdown"></canvas></div>
+    </div>
+    <div class="card" id="compare-card">
+      <h2>Runs side by side</h2>
+      <p class="hint">Each run with its warm-up left out.</p>
+      <div class="chart"><canvas id="compare"></canvas></div>
+    </div>
+    <div class="card wide">
+      <h2>Phases of the picked steps</h2>
+      <p class="hint">Click a column heading to sort, a phase to hide it.</p>
+      <div class="table-wrap"><table id="table"></table></div>
+      <p class="foot">Average and share count every picked step, so a phase that runs once every 100 steps counts as 1/100 of its time.
+        Median, 95th percentile and worst count only the steps where the phase ran. Indented rows are parts of the phase above them.
+        On the GPU clock, phases on different CUDA streams can overlap, so shares can add up to more than 100%.</p>
+    </div>
+    <div class="card wide" id="memory-card" hidden>
+      <h2>Peak GPU memory</h2>
+      <p class="hint">The highest memory use within each step.</p>
+      <div class="chart"><canvas id="memory"></canvas></div>
+    </div>
+  </div>
+</main>
+
+<!-- Chart.js draws the charts -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const DATA = __DATA__;                                   // written by eval/report.py
+const SKIP = DATA.skip;                                  // warm-up steps left out by default
+const MAX_BARS = 300;                                    // the timeline groups steps so it never draws more bars
+const state = { run: 0, clock: "cpu", unit: "ms", lo: 0, hi: 0, hidden: new Set(), sort: null };   // what is picked
+const charts = {};                                       // the Chart.js charts, by name
+const $ = id => document.getElementById(id);             // short name
+const tok = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();   // read a CSS token
+const nice = n => n.replace(".", ": ");                  // "search.net" -> "search: net"
+const run = () => DATA.runs[state.run];                  // the picked run
+
+// The phases a stacked chart shows: a phase that has parts is shown as its parts
+function stackNames(r) {
+  const parents = new Set(r.phases.filter(n => n.includes(".")).map(n => n.split(".")[0]));
+  return r.phases.filter(n => !parents.has(n));
+}
+// Every stacked phase of every run, so a phase has the same colour in every chart and every run
+const ORDER = [];
+DATA.runs.forEach(r => stackNames(r).forEach(n => { if (!ORDER.includes(n)) ORDER.push(n); }));
+const PALETTE = ORDER.filter(n => n !== "other");        // "other" is not a phase: it gets grey, not a colour
+function colorOf(name) {
+  if (name === "other") return tok("--other");
+  const colors = tok("--colors").split(",").map(s => s.trim());
+  const i = PALETTE.indexOf(name);
+  return i < 0 ? tok("--muted") : colors[i % colors.length];   // a phase with parts (table only) is grey
+}
+// Numbers: fewer decimals for bigger values; a dash for "nothing"
+function fmt(v) {
+  if (v == null || !isFinite(v)) return "–";
+  const a = Math.abs(v);
+  return a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : v.toFixed(2);
+}
+const unit = () => (state.unit === "pct" ? "%" : "ms");  // the unit charts are drawn in
+const series = (r, name) => (r[state.clock] ? r[state.clock][name] : null);   // one phase on the picked clock
+
+// The default range: every step after the warm-up (or every step, if the run is that short)
+function steadyRange(r) {
+  const lo = r.step.findIndex(s => s > SKIP);
+  return [lo < 0 ? 0 : lo, r.step.length - 1];
+}
+// Averages and percentiles of every phase over the steps lo..hi of a run, on the picked clock
+function stats(r, lo, hi) {
+  const n = hi - lo + 1;                                 // steps picked
+  const totals = r.total.slice(lo, hi + 1);              // their wall-clock ms
+  const step = totals.reduce((a, b) => a + b, 0) / n;    // the average step
+  const pick = (sorted, q) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] : null);
+  const rows = r.phases.filter(name => series(r, name)).map(name => {
+    const ran = series(r, name).slice(lo, hi + 1).filter(v => v != null);   // the steps it ran in
+    const sorted = ran.slice().sort((a, b) => a - b);
+    const per = ran.reduce((a, b) => a + b, 0) / n;      // average over ALL picked steps
+    return { name, per, share: step ? (100 * per) / step : 0, ran: (100 * ran.length) / n,
+             med: pick(sorted, 0.5), p95: pick(sorted, 0.95), max: sorted.length ? sorted[sorted.length - 1] : null };
+  });
+  const sorted = totals.slice().sort((a, b) => a - b);
+  return { n, step, rows, med: pick(sorted, 0.5), p95: pick(sorted, 0.95), max: sorted[sorted.length - 1] };
+}
+
+// ---- the timeline: steps grouped into at most MAX_BARS bars, stacked by phase ----
+function grouping(r) {
+  const N = r.step.length;
+  const b = Math.max(1, Math.ceil(N / MAX_BARS));        // steps per bar
+  return { N, b, K: Math.ceil(N / b) };                  // steps, steps per bar, bars
+}
+function barMean(arr, k, g) {                            // average of one series over the steps of bar k
+  const end = Math.min(g.N, (k + 1) * g.b);
+  let s = 0;
+  for (let i = k * g.b; i < end; i++) s += arr[i] ?? 0;
+  return s / (end - k * g.b);
+}
+function inPick(k) {                                     // does bar k overlap the picked steps?
+  const g = state.g;
+  return k * g.b <= state.hi && Math.min(g.N, (k + 1) * g.b) - 1 >= state.lo;
+}
+function baseOptions() {                                 // shared by every chart
+  return { responsive: true, maintainAspectRatio: false, animation: false };
+}
+function legend() {                                      // a legend whose clicks hide the phase everywhere
+  return { labels: { color: tok("--fg"), boxWidth: 10,
+             generateLabels: chart => Chart.defaults.plugins.legend.labels.generateLabels(chart).map(l => {
+               const d = chart.data.datasets[l.datasetIndex];   // its phase
+               l.fillStyle = l.strokeStyle = colorOf(d.name);   // the full colour, never the faded one
+               return l; }) },
+           onClick: (e, item, l) => toggle(l.chart.data.datasets[item.datasetIndex].name) };
+}
+function toggle(name) {                                  // hide or show one phase everywhere
+  if (state.hidden.has(name)) state.hidden.delete(name); else state.hidden.add(name);
+  drawAll();
+}
+
+function drawTimeline() {
+  const r = run();
+  const g = (state.g = grouping(r));
+  const labels = [];
+  for (let k = 0; k < g.K; k++) {                        // one label per bar: its step, or its range of steps
+    const a = r.step[k * g.b], z = r.step[Math.min(g.N, (k + 1) * g.b) - 1];
+    labels.push(a === z ? `${a}` : `${a}–${z}`);
+  }
+  const wall = labels.map((_, k) => barMean(r.total, k, g));   // the bars' average step
+  const names = stackNames(r).filter(n => series(r, n));
+  const datasets = names.map(name => {
+    const c = colorOf(name);
+    return { label: nice(name), name, hidden: state.hidden.has(name), borderWidth: 0,
+             barPercentage: 1, categoryPercentage: 1,
+             data: labels.map((_, k) => { const v = barMean(series(r, name), k, g); return state.unit === "pct" ? (100 * v) / (wall[k] || 1) : v; }),
+             backgroundColor: ctx => (inPick(ctx.dataIndex) ? c : c + "40") };   // steps outside the pick are faded
+  });
+  $("timeline-note").hidden = datasets.length > 0;
+  $("timeline-note").textContent = "This run has no GPU times (it ran on the CPU). Switch the clock to CPU.";
+  if (charts.timeline) charts.timeline.destroy();
+  charts.timeline = new Chart($("timeline"), {
+    type: "bar", data: { labels, datasets },
+    options: Object.assign(baseOptions(), {
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: legend(),
+        tooltip: { filter: i => i.raw > 0.0005, itemSort: (a, b) => b.raw - a.raw,
+          callbacks: { title: items => `step ${items[0].label}` + (g.b > 1 ? ` (average of ${g.b})` : ""),
+                       label: i => `${i.dataset.label}: ${fmt(i.raw)} ${unit()}` } } },
+      scales: { x: { stacked: true, title: { display: true, text: "step" }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 12 }, grid: { display: false } },
+                y: { stacked: true, title: { display: true, text: state.unit === "pct" ? "% of the step" : "ms per step" },
+                     max: state.unit === "pct" && state.clock === "cpu" ? 100 : undefined } } }) });
+}
+
+// Dragging on the timeline picks steps (pointer events work for mouse, pen and touch)
+let drag = null;
+function barAt(e) {                                      // the bar under the pointer, or null outside the plot
+  const ch = charts.timeline, area = ch && ch.chartArea;
+  if (!area) return null;
+  const rect = $("timeline").getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  if (y < area.top || y > area.bottom) return null;      // the legend and the axis are not the plot
+  const k = Math.round(ch.scales.x.getValueForPixel(Math.max(area.left, Math.min(area.right, x))));
+  return Math.max(0, Math.min(ch.data.labels.length - 1, k));
+}
+function pickBars(k0, k1) {                              // pick the steps of bars k0..k1
+  const g = state.g, a = Math.min(k0, k1), z = Math.max(k0, k1);
+  state.lo = a * g.b;
+  state.hi = Math.min(g.N, (z + 1) * g.b) - 1;
+  charts.timeline.update("none");                        // re-fade the bars right away
+  syncInputs();
+}
+$("timeline").addEventListener("pointerdown", e => {
+  const k = barAt(e);
+  if (k == null) return;
+  drag = { k0: k };
+  $("timeline").setPointerCapture(e.pointerId);
+  pickBars(k, k);
+});
+$("timeline").addEventListener("pointermove", e => { if (drag) { const k = barAt(e); if (k != null) pickBars(drag.k0, k); } });
+$("timeline").addEventListener("pointerup", () => { if (drag) { drag = null; drawPanels(); } });
+$("timeline").addEventListener("dblclick", () => setRange(steadyRange(run())));
+
+// ---- everything that depends on the picked steps ----
+function drawKpis(s) {
+  const r = run();
+  const top = s.rows.filter(x => stackNames(r).includes(x.name) && x.name !== "other" && !state.hidden.has(x.name))
+                    .sort((a, b) => b.per - a.per)[0];
+  const cards = [
+    ["Picked steps", `${s.n}`, `steps ${r.step[state.lo]}–${r.step[state.hi]}`],
+    ["Average step", `${fmt(s.step)} ms`, `median ${fmt(s.med)} · p95 ${fmt(s.p95)} · worst ${fmt(s.max)}`],
+    ["Steps per second", fmt(1000 / s.step), `${fmt(r.sec[state.hi] - (state.lo ? r.sec[state.lo - 1] : 0))} s of job time`],
+    ["Biggest phase", top ? nice(top.name) : "–", top ? `${fmt(top.share)}% of the step (${state.clock.toUpperCase()})` : ""],
+  ];
+  if (r.gpu) {                                           // GPU runs: how busy the GPU phases keep it
+    const g = r.phases.filter(n => !n.includes(".") && r.gpu[n]).reduce((sum, n) => {
+      const v = r.gpu[n].slice(state.lo, state.hi + 1).filter(x => x != null);
+      return sum + v.reduce((a, b) => a + b, 0) / s.n; }, 0);
+    cards.push(["GPU phases", `${fmt((100 * g) / s.step)}%`, "of the step (over 100% = streams overlap)"]);
+  }
+  if (r.peak) {                                          // GPU runs: the memory high-water mark
+    const p = Math.max(...r.peak.slice(state.lo, state.hi + 1).filter(x => x != null));
+    cards.push(["Peak GPU memory", `${fmt(p)} MB`, "highest in the picked steps"]);
+  }
+  $("kpis").replaceChildren(...cards.map(([l, v, d]) => {
+    const el = document.createElement("div");
+    el.className = "kpi";
+    el.innerHTML = `<div class="l"></div><div class="v"></div><div class="d"></div>`;
+    el.children[0].textContent = l; el.children[1].textContent = v; el.children[2].textContent = d;
+    el.title = `${l}: ${v} ${d}`;
+    return el;
+  }));
+}
+
+function drawBreakdown(s) {
+  const r = run();
+  const rows = s.rows.filter(x => stackNames(r).includes(x.name) && !state.hidden.has(x.name) && x.per > 0)
+                     .sort((a, b) => b.per - a.per);
+  $("breakdown-hint").textContent = `Steps ${r.step[state.lo]}–${r.step[state.hi]}, ${state.clock === "cpu" ? "CPU clock" : "GPU timers"}.`;
+  if (charts.breakdown) charts.breakdown.destroy();
+  charts.breakdown = new Chart($("breakdown"), {
+    type: "bar",
+    data: { labels: rows.map(x => nice(x.name)),
+            datasets: [{ data: rows.map(x => (state.unit === "pct" ? x.share : x.per)), backgroundColor: rows.map(x => colorOf(x.name)) }] },
+    options: Object.assign(baseOptions(), { indexAxis: "y",
+      plugins: { legend: { display: false },
+        tooltip: { callbacks: { label: i => { const x = rows[i.dataIndex]; return `${fmt(x.per)} ms · ${fmt(x.share)}% of the step · ran in ${fmt(x.ran)}% of steps`; } } } },
+      scales: { x: { title: { display: true, text: state.unit === "pct" ? "% of the step" : "ms per step" } }, y: { ticks: { color: tok("--fg") } } } }) });
+}
+
+function drawTable(s) {
+  const r = run();
+  const cols = [["name", "Phase"], ["per", "Avg ms / step"], ["share", "Share"], ["ran", "Ran in"],
+                ["med", "Median ms"], ["p95", "p95 ms"], ["max", "Worst ms"]];
+  let rows = s.rows.slice();
+  if (state.sort) {                                      // sorted by a column (parts mixed in with the phases)
+    const { key, dir } = state.sort;
+    rows.sort((a, b) => (key === "name" ? a.name.localeCompare(b.name) : (a[key] ?? -1) - (b[key] ?? -1)) * dir);
+  }
+  const head = cols.map(([key, text]) => {
+    const arrow = state.sort && state.sort.key === key ? (state.sort.dir > 0 ? " ▲" : " ▼") : "";
+    const sorted = state.sort && state.sort.key === key ? (state.sort.dir > 0 ? "ascending" : "descending") : "none";
+    return `<th aria-sort="${sorted}"><button type="button" data-key="${key}">${text}${arrow}</button></th>`;
+  }).join("");
+  const body = rows.map(x => {
+    const part = x.name.includes(".") && !state.sort;
+    const name = part ? x.name.split(".")[1] : nice(x.name);
+    const off = state.hidden.has(x.name);
+    const sw = ORDER.includes(x.name) ? `<span class="swatch" style="background:${colorOf(x.name)}"></span>` : `<span class="swatch" style="background:transparent;border:1px solid var(--line)"></span>`;
+    return `<tr class="${part ? "part" : ""} ${off ? "off" : ""}"><td><button type="button" class="phase" data-name="${x.name}" aria-pressed="${!off}" title="Show or hide this phase">${sw}<span></span></button></td>` +
+      `<td>${fmt(x.per)}</td><td>${fmt(x.share)}%</td><td>${fmt(x.ran)}%</td><td>${fmt(x.med)}</td><td>${fmt(x.p95)}</td><td>${fmt(x.max)}</td></tr>`;
+  });
+  const sum = `<tr class="sum"><td>Whole step (wall clock)</td><td>${fmt(s.step)}</td><td>100%</td><td>100%</td><td>${fmt(s.med)}</td><td>${fmt(s.p95)}</td><td>${fmt(s.max)}</td></tr>`;
+  $("table").innerHTML = `<thead><tr>${head}</tr></thead><tbody>${body.join("")}${sum}</tbody>`;
+  $("table").querySelectorAll("button.phase").forEach((b, i) => {   // names go in as text, never as HTML
+    const x = rows[i];
+    b.querySelector("span:last-child").textContent = x.name.includes(".") && !state.sort ? x.name.split(".")[1] : nice(x.name);
+    b.addEventListener("click", () => toggle(x.name));
+  });
+  $("table").querySelectorAll("th button").forEach(b => b.addEventListener("click", () => {
+    const key = b.dataset.key;
+    if (!state.sort || state.sort.key !== key) state.sort = { key, dir: key === "name" ? 1 : -1 };   // biggest first
+    else if (state.sort.dir === (key === "name" ? 1 : -1)) state.sort.dir *= -1;                     // then the other way
+    else state.sort = null;                                                                          // then back to phase order
+    drawTable(stats(run(), state.lo, state.hi));
+  }));
+}
+
+function drawCompare() {
+  $("compare-card").hidden = DATA.runs.length < 2;       // only worth it with several runs
+  $("breakdown-card").classList.toggle("wide", DATA.runs.length < 2);   // then the breakdown takes the row
+  if (DATA.runs.length < 2) return;
+  const per = DATA.runs.map(r => { const [lo, hi] = steadyRange(r); return [r, stats(r, lo, hi)]; });
+  const datasets = ORDER.filter(n => !state.hidden.has(n)).map(name => ({
+    label: nice(name), name, backgroundColor: colorOf(name),
+    data: per.map(([r, s]) => { const x = s.rows.find(row => row.name === name); return x ? (state.unit === "pct" ? x.share : x.per) : 0; }),
+  })).filter(d => d.data.some(v => v > 0));
+  if (charts.compare) charts.compare.destroy();
+  charts.compare = new Chart($("compare"), {
+    type: "bar", data: { labels: DATA.runs.map(r => r.label), datasets },
+    options: Object.assign(baseOptions(), { indexAxis: "y",
+      plugins: { legend: legend(), tooltip: { callbacks: { label: i => `${i.dataset.label}: ${fmt(i.raw)} ${unit()}` } } },
+      scales: { x: { stacked: true, title: { display: true, text: state.unit === "pct" ? "% of the step" : "ms per step" } },
+                y: { stacked: true, ticks: { color: tok("--fg") } } } }) });
+}
+
+function drawMemory() {
+  const r = run();
+  $("memory-card").hidden = !r.peak;
+  if (charts.memory) charts.memory.destroy();
+  if (!r.peak) return;
+  const g = grouping(r), labels = [], data = [];
+  for (let k = 0; k < g.K; k++) {                        // the highest value within each bar's steps
+    const part = r.peak.slice(k * g.b, Math.min(g.N, (k + 1) * g.b)).filter(x => x != null);
+    labels.push(r.step[k * g.b]);
+    data.push(part.length ? Math.max(...part) : null);
+  }
+  const c = colorOf(ORDER[0]);
+  charts.memory = new Chart($("memory"), {
+    type: "line", data: { labels, datasets: [{ data, borderColor: c, backgroundColor: c, borderWidth: 2, pointRadius: 0, spanGaps: true }] },
+    options: Object.assign(baseOptions(), { plugins: { legend: { display: false },
+      tooltip: { callbacks: { title: i => `step ${i[0].label}`, label: i => `${fmt(i.raw)} MB` } } },
+      scales: { x: { title: { display: true, text: "step" }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 12 } }, y: { title: { display: true, text: "MB" } } } }) });
+}
+
+// ---- the switches ----
+function syncInputs() {                                  // the from/to boxes follow the pick
+  const r = run();
+  $("from").value = r.step[state.lo]; $("to").value = r.step[state.hi];
+  $("from").min = $("to").min = r.step[0]; $("from").max = $("to").max = r.step[r.step.length - 1];
+}
+function setRange([lo, hi]) { state.lo = lo; state.hi = hi; drawAll(); }
+function fromInputs() {                                  // the from/to boxes changed: pick those steps
+  const r = run();
+  let a = Number($("from").value), z = Number($("to").value);
+  if (a > z) [a, z] = [z, a];
+  let lo = r.step.findIndex(s => s >= a), hi = -1;
+  r.step.forEach((s, i) => { if (s <= z) hi = i; });
+  if (lo < 0 || hi < lo) { syncInputs(); return; }       // nothing in that range: put the boxes back
+  setRange([lo, hi]);
+}
+$("from").addEventListener("change", fromInputs);
+$("to").addEventListener("change", fromInputs);
+$("steady").addEventListener("click", () => setRange(steadyRange(run())));
+$("whole").addEventListener("click", () => setRange([0, run().step.length - 1]));
+function press(on, off) { $(on).setAttribute("aria-pressed", "true"); $(off).setAttribute("aria-pressed", "false"); }
+$("clock-cpu").addEventListener("click", () => { state.clock = "cpu"; press("clock-cpu", "clock-gpu"); drawAll(); });
+$("clock-gpu").addEventListener("click", () => { state.clock = "gpu"; press("clock-gpu", "clock-cpu"); drawAll(); });
+$("unit-ms").addEventListener("click", () => { state.unit = "ms"; press("unit-ms", "unit-pct"); drawAll(); });
+$("unit-pct").addEventListener("click", () => { state.unit = "pct"; press("unit-pct", "unit-ms"); drawAll(); });
+$("run").addEventListener("change", e => {
+  state.run = Number(e.target.value);
+  [state.lo, state.hi] = steadyRange(run());
+  if (state.clock === "gpu" && !run().gpu) { state.clock = "cpu"; press("clock-cpu", "clock-gpu"); }
+  drawAll();
+});
+
+function drawPanels() {                                  // everything that depends on the picked steps
+  const s = stats(run(), state.lo, state.hi);
+  drawKpis(s); drawBreakdown(s); drawTable(s);
+}
+function drawAll() {                                     // everything
+  Chart.defaults.color = tok("--muted");
+  Chart.defaults.borderColor = tok("--line");
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  $("clock-gpu").disabled = !run().gpu;                  // GPU timers only exist for GPU runs
+  $("clock-gpu").title = run().gpu ? "" : "This run ran on the CPU: no GPU times";
+  drawTimeline(); drawPanels(); drawCompare(); drawMemory(); syncInputs();
+}
+
+// Start: the run list, the default pick (warm-up left out), then draw
+DATA.runs.forEach((r, i) => { const o = document.createElement("option"); o.value = i; o.textContent = r.label; $("run").appendChild(o); });
+$("run-group").hidden = DATA.runs.length < 2;
+[state.lo, state.hi] = steadyRange(run());
+drawAll();
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);   // redraw on a theme change
+</script>
+</body>
+</html>

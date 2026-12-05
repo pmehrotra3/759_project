@@ -13,7 +13,7 @@ Measures how strong and how efficient the agents are.
 | `head_to_head.py` | Final network against final network. `--sims-a` / `--sims-b` add search at play time to either side. |
 | `edax.py` | Plays against the Edax engine through its GTP interface. |
 | `edax_ladder.py` | Climbs the Edax levels while scoring at least 50%. Ladder score = levels beaten + the score at the first level not beaten. |
-| `report.py` | Writes `results.html` into a run folder: graphs of whatever tables are there (training log, profile, Elo, head-to-head, ladder). Each job runs it at the end. |
+| `report.py` | Writes `results.html` into a run folder: graphs of whatever tables are there (training log, profile, Elo, head-to-head, ladder). Each job runs it at the end. For profiled runs it also writes `profile.html` from the template `profile_page.html`: an interactive explorer where you drag across a timeline of every step to pick a range, switch between CPU and GPU time, ms and % of the step, and between runs, and read per-phase averages, shares and percentiles for the picked steps. |
 
 ## Slurm jobs
 
