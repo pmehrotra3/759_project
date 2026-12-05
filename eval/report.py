@@ -165,7 +165,7 @@ PROFILE_SKIP = 5      # first steps of a profile left out of the averages (one-t
 
 
 def profile_steps(rows):
-    """One profile.csv as {step: {phase: (cpu_ms, gpu_ms or None)}} plus {step: (seconds, peak_mb or None)}."""
+    """One profile.csv as {step: {phase: (cpu_ms, gpu_ms or None)}} plus {step: (seconds, peak_mb or None, wall_ms)}."""
     phases = {}                                 # step -> phase -> times
     totals = {}                                 # step -> (job seconds, peak memory)
 
@@ -175,7 +175,7 @@ def profile_steps(rows):
 
         if row["phase"] == "total":             # the step's own row
             peak = float(row["peak_mb"]) if row["peak_mb"] else None   # its memory peak, if measured
-            totals[step] = (float(row["seconds"]), peak)   # when it ended, and the peak
+            totals[step] = (float(row["seconds"]), peak, float(row["cpu_ms"]))   # when it ended, peak, wall ms
         else:                                   # a phase of the step
             phases.setdefault(step, {})[row["phase"]] = (float(row["cpu_ms"]), gpu)   # its times
 
@@ -278,6 +278,75 @@ def profile_charts(runs):
     return charts                               # the profile charts
 
 
+PROFILE_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile_page.html")   # its template
+
+
+def profile_page_data(runs):
+    """Everything the interactive profile page needs: every step of every profiled run, phase by phase."""
+    out = []                                    # one entry per profiled run
+
+    for label, run in runs:                     # every run
+        path = os.path.join(run, "profile.csv") # its profile, if it was profiled
+        if not os.path.exists(path):            # it was not
+            continue                            # skip it
+        phases, totals = profile_steps(read_csv(path))   # read it
+        steps = sorted(totals)                  # every finished step, in order
+
+        names = []                              # every phase name, in the order first seen
+        for s in steps:                         # every step
+            for name in phases.get(s, {}):      # every phase in it
+                if name not in names:           # new
+                    names.append(name)          # remember it
+        if "other" in names:                    # "other" always goes last
+            names.remove("other")               # out
+            names.append("other")               # and back in at the end
+
+        def times(name, index):                 # one phase's times on one clock, one per step (None = did not run)
+            values = []                         # the series
+            for s in steps:                     # every step
+                cell = phases.get(s, {}).get(name)   # (cpu_ms, gpu_ms) or nothing
+                if cell is None or cell[index] is None:   # did not run, or not measured on this clock
+                    values.append(None)         # a gap
+                else:                           # measured
+                    values.append(round(cell[index], 3))   # in ms
+            return values                       # one per step
+
+        cpu = {name: times(name, 0) for name in names}   # CPU clock: every phase
+        gpu = {}                                # GPU timers: only the phases that have them
+        for name in names:                      # every phase
+            series = times(name, 1)             # its GPU times
+            if any(v is not None for v in series):   # measured at least once
+                gpu[name] = series              # keep it
+
+        peak = [totals[s][1] for s in steps]    # peak GPU memory per step (None on the CPU)
+        out.append({"label": label, "phases": names, "step": steps,   # names, then the step numbers
+                    "sec": [round(totals[s][0], 2) for s in steps],   # job time at the end of each step
+                    "total": [round(totals[s][2], 3) for s in steps], # wall-clock ms of each step
+                    "cpu": cpu, "gpu": gpu or None,                   # per-phase times on each clock
+                    "peak": peak if any(p is not None for p in peak) else None})   # memory, if measured
+
+    return out                                  # every profiled run
+
+
+def write_profile_page(folder, runs, title):
+    """Write profile.html: the interactive profile explorer. Returns True if there was a profile to show."""
+    data = profile_page_data(runs)              # every profiled run
+    if not data:                                # none
+        return False                            # no page
+
+    with open(PROFILE_PAGE) as fh:              # the page template
+        page = fh.read()                        # as text
+    payload = json.dumps({"title": title, "skip": PROFILE_SKIP, "runs": data}, separators=(",", ":"))
+    payload = payload.replace("</", "<\\/")     # a run name can never close the <script> early
+    page = page.replace("__TITLE__", title).replace("__DATA__", payload)   # fill it in
+
+    out_path = os.path.join(folder, "profile.html")   # next to results.html
+    with open(out_path, "w") as fh:             # write it
+        fh.write(page)                          # in one go
+    print(f"wrote {out_path} ({len(data)} profiled run{'s' if len(data) > 1 else ''})")   # say so
+    return True                                 # there is a page to link to
+
+
 def elo_charts(tables):
     """Elo above a random player, against training time and against training compute."""
     axes = [                                    # (column, scale, x label, title)
@@ -366,6 +435,7 @@ main { max-width: 1100px; margin: 0 auto; }
 /* the title and the line under it */
 h1 { font-size: 22px; margin: 0 0 4px; }
 .sub { color: var(--muted); margin: 0 0 20px; font-size: 13px; }
+.sub a { color: var(--fg); font-weight: 600; }
 /* chart cards in a grid that wraps on small screens */
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; height: 300px; position: relative; }
@@ -374,7 +444,7 @@ h1 { font-size: 22px; margin: 0 0 4px; }
 <body>
 <main>
   <h1>__TITLE__</h1>
-  <p class="sub">Graphs only. The written results are in the project README.</p>
+  <p class="sub">Graphs only. The written results are in the project README.__LINKS__</p>
   <div class="grid" id="grid"></div>
 </main>
 <!-- Chart.js draws the graphs -->
@@ -555,7 +625,12 @@ def main():
         raise SystemExit(f"nothing to draw in {folder}: no log.csv, elo.csv, head_to_head.csv or ladder.csv")
 
     title = args.title or os.path.basename(folder)   # the page title
+    if write_profile_page(folder, runs, title): # profiled runs get the interactive explorer too...
+        links = ' <a href="profile.html">Explore the profile interactively &rarr;</a>'   # ...linked from here
+    else:                                       # no profile
+        links = ""                              # no link
     page = PAGE.replace("__TITLE__", title).replace("__CHARTS__", json.dumps(charts))   # fill in the page
+    page = page.replace("__LINKS__", links)     # and the link, if any
 
     out_path = os.path.join(folder, "results.html")   # next to the data it shows
 
