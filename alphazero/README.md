@@ -29,6 +29,8 @@ sbatch alphazero/run_train.sh                  # 8x8
 sbatch alphazero/run_train.sh --board-size 12  # 12x12
 ```
 
+`train.py --profile` times every phase of every move step into `profile.csv`: the search (split into the network's share and the tree work), recording positions, the game step, labelling finished games, learning and waiting for the GPU. `--profile-trace N` also records a full trace of N move steps into `trace.json`. See `interface/profiler.py`.
+
 ## GPU search
 
 `train.py --gpu-search` keeps the search trees and the games on the GPU (`az_gpu.cu`) instead of the CPU (`az_lib.cpp`). Without noise, both searches give identical visit counts from the same positions, so the switch changes speed only.

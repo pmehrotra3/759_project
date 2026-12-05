@@ -14,6 +14,7 @@
 import ctypes    # lets Python call functions in a compiled C library
 import os        # file paths
 import sys       # to find the interface folder
+import time      # the network's share of the search time
 
 import torch     # tensors
 
@@ -112,6 +113,7 @@ class BatchedSearch:
         self.terminal = torch.zeros(num_games, dtype=torch.uint8)     # which leaves are finished games
         self.visits = torch.zeros(num_games, self.A)                  # the answer
         self.evaluations = 0                                          # network evaluations done (for FLOP counting)
+        self.net_seconds = 0.0                                        # time spent in the network (for --profile)
 
     def __del__(self):
         if getattr(self, "handle", None):                             # only if the trees were made
@@ -120,6 +122,7 @@ class BatchedSearch:
     @torch.no_grad()                                                  # searching needs no gradients
     def _evaluate(self):
         """Run the network on self.obs; return (priors [n, 65], values [n]) on the CPU."""
+        t0 = time.perf_counter()                                      # time the network's share of the search
         was_training = self.net.training                              # remember the network's mode
         self.net.eval()                                               # use the stored normalisation statistics
         logits, value = self.net(self.obs.to(self.device, non_blocking=True))   # ONE batched forward pass
@@ -127,7 +130,9 @@ class BatchedSearch:
 
         priors = masked_log_probs(logits.float(), self.mask.to(self.device)).exp()   # legal-only probabilities
         self.evaluations += self.n                                    # count the positions evaluated
-        return priors.cpu(), value.float().cpu()                      # back to the CPU for the trees
+        priors, value = priors.cpu(), value.float().cpu()             # back to the CPU for the trees (waits for the GPU)
+        self.net_seconds += time.perf_counter() - t0                  # the rest of the search is tree work
+        return priors, value                                          # priors [n, 65], values [n]
 
     def run(self, root_obs, add_noise=False):
         """Search from the given positions. Returns visit counts [n, 65] (a CPU tensor)."""

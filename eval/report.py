@@ -11,6 +11,7 @@
 #
 # The page draws whatever tables the folder holds:
 #   log.csv            training progress        -> speed, losses, entropy, score vs random
+#   profile.csv        --profile phase timings  -> time per step by phase (CPU and GPU), memory
 #   elo.csv, elo_*.csv Elo per checkpoint       -> Elo against time and against compute
 #   head_to_head.csv   matches between networks -> one bar per match
 #   ladder.csv         Edax ladder              -> ladder score against training time
@@ -160,6 +161,123 @@ def training_charts(runs):
     return charts                               # the training charts
 
 
+PROFILE_SKIP = 5      # first steps of a profile left out of the averages (one-time set-up), as in profiler.py
+
+
+def profile_steps(rows):
+    """One profile.csv as {step: {phase: (cpu_ms, gpu_ms or None)}} plus {step: (seconds, peak_mb or None)}."""
+    phases = {}                                 # step -> phase -> times
+    totals = {}                                 # step -> (job seconds, peak memory)
+
+    for row in rows:                            # every row: one phase of one step
+        step = int(row["step"])                 # which step
+        gpu = float(row["gpu_ms"]) if row["gpu_ms"] else None   # GPU time, if it was measured
+
+        if row["phase"] == "total":             # the step's own row
+            peak = float(row["peak_mb"]) if row["peak_mb"] else None   # its memory peak, if measured
+            totals[step] = (float(row["seconds"]), peak)   # when it ended, and the peak
+        else:                                   # a phase of the step
+            phases.setdefault(step, {})[row["phase"]] = (float(row["cpu_ms"]), gpu)   # its times
+
+    return phases, totals                       # both, keyed by step
+
+
+def stack_names(names):
+    """The phases a stacked bar shows: a phase that has parts ("search.net", ...) is shown as its parts."""
+    parents = {n.split(".", 1)[0] for n in names if "." in n}   # phases that have parts
+    shown = []                                  # in order
+
+    for name in names:                          # every phase, in the order first seen
+        if name in parents:                     # it has parts
+            continue                            # its parts stand in for it
+        shown.append(name)                      # a phase without parts, or a part
+
+    return shown                                # what to stack
+
+
+def profile_charts(runs):
+    """Charts from profile.csv (written with --profile): where each step's time goes, per run."""
+    profiles = []                               # (label, phases by step, totals by step)
+
+    for label, run in runs:                     # every run
+        path = os.path.join(run, "profile.csv") # its profile, if it was profiled
+        if os.path.exists(path):                # it was
+            profiles.append((label,) + profile_steps(read_csv(path)))   # read it
+
+    if not profiles:                            # nothing was profiled
+        return []                               # no charts
+
+    names = []                                  # every phase name, in the order first seen
+    for _, phases, _ in profiles:               # every run
+        for step_phases in phases.values():     # every step
+            for name in step_phases:            # every phase in it
+                if name not in names:           # new
+                    names.append(name)          # remember it
+    if "other" in names:                        # "other" always goes last
+        names.remove("other")                   # out
+        names.append("other")                   # and back in at the end
+    shown = stack_names(names)                  # what the stacked bars show
+
+    charts = []                                 # the profile charts
+    for clock, index in (("CPU", 0), ("GPU", 1)):   # CPU clock first, then GPU timers
+        series = {name: [] for name in shown}   # phase -> one average per run
+        labels = []                             # one bar per run
+        any_value = False                       # did this clock measure anything?
+
+        for label, phases, _ in profiles:       # every run
+            steady = [s for s in phases if s > PROFILE_SKIP] or list(phases)   # leave out the warm-up
+            labels.append(label)                # the bar's name
+
+            for name in shown:                  # every phase
+                values = [phases[s][name][index] for s in steady if name in phases[s]]   # its times
+                values = [v for v in values if v is not None]   # only the measured ones
+                if values:                      # it ran and was measured
+                    any_value = True            # this chart has something in it
+                # Averaged over ALL steps, so a phase that runs every 100 steps counts as 1/100 of its time
+                series[name].append(round(sum(values) / max(len(steady), 1), 3))
+
+        if not any_value:                       # nothing measured on this clock (a CPU run has no GPU times)
+            continue                            # no chart
+        if clock == "CPU":                      # CPU clock: what Python waited for
+            title = "Time per step by phase (ms, wall clock)"
+        else:                                   # GPU timers: what the GPU worked on
+            title = "GPU time per step by phase (ms, first GPU)"
+        # "search.net" -> "search: net"; each phase keeps one colour in every chart; phases always at 0 left out
+        stacks = [{"label": name.replace(".", ": "), "values": series[name], "color": shown.index(name)}
+                  for name in shown if any(series[name])]
+        # One stacked bar per run
+        charts.append({"kind": "stack", "title": title, "x": "ms per step", "labels": labels, "stacks": stacks})
+
+    if len(profiles) == 1:                      # one run: also show how the phases change during training
+        label, phases, totals = profiles[0]     # its profile
+        steps = sorted(s for s in phases if s in totals)   # steps with a time
+        minutes = [totals[s][0] / 60 for s in steps]       # job time in minutes
+        lines = []                              # one line per phase
+
+        for name in shown:                      # every phase (a phase with parts as its parts)
+            if name == "eval":                  # a rare spike that hides everything else
+                continue                        # (it is in the stacked bar, averaged)
+            ys = [phases[s][name][0] if name in phases[s] else None for s in steps]   # its CPU ms per step
+            data = points(minutes, smooth(ys))  # smoothed against time
+            if data:                            # it has points
+                # One line, in the same colour as the phase's part of the stacked bar
+                lines.append({"label": name.replace(".", ": "), "data": data, "color": shown.index(name)})
+        charts.append({"kind": "line", "title": "Phase time during training (ms per step, smoothed)",
+                       "x": "job time (minutes)", "y": "ms per step", "lines": lines})
+
+    memory = []                                 # one line per run that measured GPU memory
+    for label, _, totals in profiles:           # every run
+        steps = sorted(totals)                  # in order
+        data = points([totals[s][0] / 60 for s in steps], [totals[s][1] for s in steps])   # peak MB over time
+        if data:                                # it ran on a GPU
+            memory.append({"label": label, "data": data})   # one line
+    if memory:                                  # at least one did
+        charts.append({"kind": "line", "title": "Peak GPU memory per step", "x": "job time (minutes)",
+                       "y": "MB", "lines": memory})
+
+    return charts                               # the profile charts
+
+
 def elo_charts(tables):
     """Elo above a random player, against training time and against training compute."""
     axes = [                                    # (column, scale, x label, title)
@@ -234,7 +352,7 @@ PAGE = """<!doctype html>
 <style>
 /* light theme: page, cards, text, borders, and the line colours in order */
 :root { --bg: #f5f7f6; --panel: #ffffff; --fg: #18201c; --muted: #58635e; --line: #d9e1dc;
-        --colors: #1f7a5c, #b4532a, #3b6ea5, #8a5aa6, #c28a1e, #4f8c4f, #8a918d; }
+        --colors: #1f7a5c, #b4532a, #3b6ea5, #8a5aa6, #c28a1e, #4f8c4f, #2f8f9d, #a33b5b, #6b7a2e, #8a918d; }
 /* dark theme when the system asks for it */
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg: #111614; --panel: #19201d; --fg: #e5ece8; --muted: #9aa6a0; --line: #2b3531; color-scheme: dark } }
@@ -287,14 +405,28 @@ function draw() {
     const title = { display: true, text: spec.title, color: fg, font: { size: 14 } };   // the chart title
 
     if (spec.kind === "line") {                 // lines against a numeric axis
-      const datasets = spec.lines.map((l, i) => ({   // one dataset per line, coloured in order
-        label: l.label, data: l.data, borderColor: colors[i % colors.length], backgroundColor: colors[i % colors.length],
+      const datasets = spec.lines.map((l, i) => ({   // one dataset per line, coloured in order (or by its fixed colour)
+        label: l.label, data: l.data, borderColor: colors[(l.color ?? i) % colors.length], backgroundColor: colors[(l.color ?? i) % colors.length],
         borderWidth: 2, pointRadius: spec.dots ? 3 : 0, tension: 0 }));
       charts.push(new Chart(canvas, { type: "line", data: { datasets },
         options: Object.assign({}, base, {
           plugins: { title, legend: { display: datasets.length > 1, labels: { color: fg, boxWidth: 10 } } },   // legend only if several lines
           scales: { x: { type: "linear", title: { display: true, text: spec.x } },
                     y: { title: { display: true, text: spec.y } } } }) }));
+    } else if (spec.kind === "stack") {         // one stacked horizontal bar per run, a colour per phase
+      const datasets = spec.stacks.map((s, i) => ({   // one dataset per phase, coloured in order
+        label: s.label, data: s.values, backgroundColor: colors[(s.color ?? i) % colors.length] }));
+      const share = ctx => {                    // the hovered phase's share of its bar, in percent
+        const total = ctx.chart.data.datasets.reduce((sum, d) => sum + (d.data[ctx.dataIndex] || 0), 0);
+        return total ? (100 * ctx.parsed.x / total).toFixed(0) : "0";
+      };
+      charts.push(new Chart(canvas, { type: "bar", data: { labels: spec.labels, datasets },
+        options: Object.assign({}, base, { indexAxis: "y",
+          plugins: { title, legend: { labels: { color: fg, boxWidth: 10 } },   // the phase names
+            tooltip: { callbacks: { label: ctx =>      // "play: 12.3 ms (41%)"
+              `${ctx.dataset.label}: ${ctx.parsed.x.toFixed(1)} ms (${share(ctx)}%)` } } },
+          scales: { x: { stacked: true, title: { display: true, text: spec.x } },
+                    y: { stacked: true, ticks: { color: fg } } } }) }));
     } else {                                    // horizontal bars with a dashed line at 50%
       charts.push(new Chart(canvas, { type: "bar",
         data: { labels: spec.labels, datasets: [{ data: spec.values, backgroundColor: colors[0] },
@@ -413,6 +545,7 @@ def main():
 
     charts = []                                 # every chart the page will show
     charts += training_charts(runs)             # from the training logs
+    charts += profile_charts(runs)              # from the profiles (runs trained with --profile)
     charts += elo_charts(find_elo_tables(folder, runs))   # from the Elo tables
     charts += head_to_head_chart(folder)        # from the matches
     charts += ladder_chart(folder)              # from the Edax ladder

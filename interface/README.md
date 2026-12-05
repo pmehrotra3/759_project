@@ -33,6 +33,7 @@ The code both agents share: the Othello engine, the batched game environment, th
 | `test_rules.cu`, `test_env.cu` | The rules and the environment, comparing CPU and GPU results from the same seed. |
 | `test_bridge.py`, `test_env_n.py`, `test_net.py` | The bridge, the larger-board engine, and the network (shapes, and that illegal moves get zero probability). |
 | `bench_throughput.cu` | Game-steps per second: one CPU core, OpenMP, one GPU, CUDA graphs and multiple GPUs. |
+| `profiler.py` | `Profiler`, used by both trainers with `--profile`. It records:<br>• the CPU (wall-clock) time and the GPU time (CUDA events, on the stream each phase really ran on) of every phase of every step, into `profile.csv`;<br>• the peak GPU memory of every step;<br>• a summary table at the end of the job.<br>`--profile-trace N` adds a full PyTorch trace (`trace.json`, for [Perfetto](https://ui.perfetto.dev)), and every phase is an NVTX range for Nsight Systems. When it is off it costs nothing. |
 
 To build and run on Euler:
 
