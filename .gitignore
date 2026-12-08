@@ -31,3 +31,6 @@ __pycache__/
 interface/bench_throughput
 # Jeffrey's single-game search test, built by alphazero/Makefile
 alphazero/test_mcts
+# Slide decks and the report zip live outside git (the LaTeX source is in report/)
+*.pptx
+*.zip
