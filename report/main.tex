@@ -177,7 +177,7 @@ The whole target computation is $n$ vectorized passes over a [steps $\times$ gam
 
 \textbf{Policy update.} The actor is pushed toward moves that turned out better than the critic expected. We use the PPO clipped objective~\cite{ppo} so one rollout can be used for several small gradient steps without the policy moving too far. Each rollout is split into 16 to 64 minibatches and used for 2 passes. An entropy bonus keeps the actor exploring, and 20\% of the games are played against frozen past copies of the network so it does not overfit to itself.
 
-\textbf{Play and learn at the same time.} This is the point of the design. Because the learner always trains on the rollout from one update ago, the actor's play phase and the learner's gradient steps are independent work, and on one GPU they run on separate CUDA streams so the GPU interleaves them: new games keep being played from the latest weights while the critic is being updated from the previous ones. Across several GPUs we take the same idea further with an actor/learner version in the style of IMPALA~\cite{impala}. Actor processes on their own GPUs play without stopping and push rollouts into a queue. A learner on another GPU takes optimizer steps without stopping, on random minibatches of 512 positions, and publishes new weights every 16 steps through shared CPU memory. The actors then play with weights that are a little old. Two things keep that under control: the buffer drops any rollout played more than 4 weight versions ago and retires a rollout once each position has been used twice, and the PPO ratio corrects for the gap between the weights a move was played with and the learner's current weights. The head-to-head results in Section~\ref{sec:results} use the one-GPU trainer; the actor/learner version is measured in Section~\ref{sec:systems}.
+\textbf{Play and learn at the same time.} This is the point of the design. Because the learner always trains on the rollout from one update ago, the actor's play phase and the learner's gradient steps are independent work. On one GPU they run on separate CUDA streams, so the GPU interleaves them: new games keep being played from the latest weights while the critic is being updated from the previous ones. Every result in Section~\ref{sec:results} comes from this one-GPU trainer. A multi-GPU actor/learner version is a possible next step; we built a first version of it and report its numbers in Section~\ref{sec:systems}.
 
 \subsection{Speedups}
 
@@ -203,12 +203,13 @@ The search inside one tree stays sequential, which is the bottleneck this projec
 
 \subsection{Evaluation Code}
 
+Strength is measured in four ways, all driven by the same batched match runner.
 \begin{itemize}
-  \item \textbf{Matches.} Any two agents can play each other, many games at once, with optional search at play time on either side. Every match starts from 6 random opening moves and colors alternate.
-  \item \textbf{Elo.} For each board size we put every checkpoint of both runs into one pool, plus a random player fixed at Elo 0, and play 200 games per pairing.
-  \item \textbf{FLOPs.} We count 2 FLOPs per multiply-add in every convolution and fully connected layer, and a backward pass counts as two forward passes.
-  \item \textbf{Edax.} The $8\times8$ agent plays the Edax engine~\cite{edax} through its GTP interface.
-  \item \textbf{Profiler.} Both trainers can record the CPU time and GPU time of every phase of every step, using CUDA events on the stream each phase really ran on.
+  \item \textbf{Matches.} Any two agents play each other, hundreds of games at once on the GPU. Either side can play from its network alone or with a 32-simulation search at play time. Every game opens with 6 random moves and colours alternate between games, so no two games repeat and neither side keeps a colour advantage.
+  \item \textbf{Elo.} One Elo pool per board size holds every saved checkpoint of both runs plus a random player pinned at Elo 0. Each pair plays 200 games and a single Elo scale is fitted to all of them, so a WarpZero checkpoint and an AlphaZero checkpoint are read off the same axis.
+  \item \textbf{FLOPs.} Compute is counted from the network alone: 2 FLOPs per multiply-add in every convolution and linear layer, and a backward pass as two forward passes. AlphaZero is charged one forward pass per search simulation plus its learning steps; its CPU tree work is not counted, which favours AlphaZero.
+  \item \textbf{Edax.} On $8\times8$ the agent also plays the open-source Edax engine~\cite{edax} through its GTP interface, 100 games per level, moving up a level as long as it scores at least 50\%.
+  \item \textbf{Profiler.} Both trainers take a \texttt{-{}-profile} switch that brackets every phase of every step with CUDA events on the stream that phase runs on, and records peak GPU memory. A script turns the log into an interactive profile page.
 \end{itemize}
 
 % ---------------------------------------------------------------------------
@@ -449,7 +450,7 @@ Gradients averaged every minibatch & 0.85$\times$ & 0.95$\times$ \\
 \end{tabular*}
 \end{table}
 
-\textbf{Asynchronous training.} Table~\ref{tab:async} gives the asynchronous version on $12\times12$. Two GPUs is the sweet spot. With three actors the self-play rate triples but the learner does not get faster. It takes in about 50,000 positions per second, so 81\% of the self-play is never used. The staleness limit also matters. Without it the data was 6 to 7 weight versions old, and the 4-GPU run scored only 80.2\% against AlphaZero with search.
+\textbf{Asynchronous training across GPUs.} As a further step we tried an actor/learner version in the style of IMPALA~\cite{impala}. Actor processes on their own GPUs play without stopping and push rollouts into a queue; a learner on another GPU takes optimizer steps without stopping, on random minibatches of 512 positions, and publishes new weights every 16 steps through shared CPU memory. The actors then play with weights that are a little old, so the buffer drops any rollout played more than 4 weight versions ago, retires a rollout once each position has been used twice, and the PPO ratio corrects for the gap between the weights a move was played with and the learner's current weights. Table~\ref{tab:async} gives the result on $12\times12$. Two GPUs is the sweet spot. With three actors the self-play rate triples but the learner does not get faster. It takes in about 50,000 positions per second, so 81\% of the self-play is never used. The staleness limit also matters. Without it the data was 6 to 7 weight versions old, and the 4-GPU run scored only 80.2\% against AlphaZero with search.
 
 \begin{table}[!htb]
 \caption{Asynchronous WarpZero on $12\times12$: optimizer steps/s, self-play moves/s, and score against AlphaZero (AZ)}
