@@ -202,11 +202,12 @@ We parallelized it as well as we could, so the comparison is not against a slow 
 The search inside one tree stays sequential, which is the bottleneck this project is about. The batched search is checked against an exact endgame solver.
 
 \subsection{Evaluation Code}
+\label{sec:eval}
 
 Strength is measured in four ways, all driven by the same batched match runner.
 \begin{itemize}
   \item \textbf{Matches.} Any two agents play each other, hundreds of games at once on the GPU. Either side can play from its network alone or with a 32-simulation search at play time. Every game opens with 6 random moves and colours alternate between games, so no two games repeat and neither side keeps a colour advantage.
-  \item \textbf{Elo.} One Elo pool per board size holds every saved checkpoint of both runs plus a random player pinned at Elo 0. Each pair plays 200 games and a single Elo scale is fitted to all of them, so a WarpZero checkpoint and an AlphaZero checkpoint are read off the same axis.
+  \item \textbf{Elo.} One Elo pool per board size holds every saved checkpoint of both runs plus a random player pinned at Elo 0. Each pair plays 200 games and a single Elo scale is fitted to all of them, so a WarpZero checkpoint and an AlphaZero checkpoint are read off the same axis. Elo is a relative rating: a 200-point lead means the stronger side scores about 76\% of the points against the weaker one, and 400 points about 91\%. All Elo numbers in this report are relative to the random player at 0.
   \item \textbf{FLOPs.} Compute is counted from the network alone: 2 FLOPs per multiply-add in every convolution and linear layer, and a backward pass as two forward passes. AlphaZero is charged one forward pass per search simulation plus its learning steps; its CPU tree work is not counted, which favours AlphaZero.
   \item \textbf{Edax.} On $8\times8$ the agent also plays the open-source Edax engine~\cite{edax} through its GTP interface, 100 games per level, moving up a level as long as it scores at least 50\%.
   \item \textbf{Profiler.} Both trainers take a \texttt{-{}-profile} switch that brackets every phase of every step with CUDA events on the stream that phase runs on, and records peak GPU memory. A script turns the log into an interactive profile page.
@@ -314,7 +315,7 @@ $12\times12$ & 21,441 & 1,722 & 12.5$\times$ & 151 & 12.2 \\
 
 \subsection{Does It Learn Faster?}
 
-Yes. WarpZero is ahead in Elo from the first checkpoint onwards on every board (Fig.~\ref{fig:elo_time}). After about 28 minutes the gap is roughly 300 Elo on $8\times8$, 350 on $10\times10$ and 380 on $12\times12$ (Table~\ref{tab:elo}).
+Yes. A checkpoint is a copy of the network saved to disk during training: AlphaZero saves one every 60 seconds of training, WarpZero one every 100 updates, which is about every 1.2 minutes on $8\times8$ and every 2.5 to 3 minutes on the larger boards. Every checkpoint of both runs goes into the shared Elo pool described in Section~\ref{sec:eval}, so each point in Fig.~\ref{fig:elo_time} is one saved network rated against all the others. WarpZero is ahead from its first checkpoint onwards on every board: on $8\times8$ its network after 1.2 minutes rates $+555$, against $+315$ for AlphaZero's after 1 minute. After about 28 minutes the gap is roughly 300 Elo on $8\times8$, 350 on $10\times10$ and 380 on $12\times12$ (Table~\ref{tab:elo}).
 
 \begin{table}[!htb]
 \caption{Final Elo above a random player}
