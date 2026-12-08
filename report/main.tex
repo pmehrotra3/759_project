@@ -355,7 +355,7 @@ $12\times12$ & 9.8  & $+548$ & $\approx +728$ & 25.6 \\
 \end{tabular*}
 \end{table}
 
-On $12\times12$ AlphaZero is more efficient up to about 4 PFLOPs, and WarpZero passes it after that. AlphaZero's CPU tree work is not counted at all, which favors AlphaZero.
+On $12\times12$ AlphaZero is more efficient up to about 4 PFLOPs, and WarpZero passes it after that. AlphaZero's CPU tree work is not counted at all, because we had no clean way to measure it in FLOPs. That work is real compute that only AlphaZero spends, so the comparison favours AlphaZero, and WarpZero's true efficiency gain is larger than Table~\ref{tab:flops} shows.
 
 \subsection{Where the Gain Comes From}
 
