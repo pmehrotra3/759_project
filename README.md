@@ -112,7 +112,7 @@ One run per setting, so differences of a few points are noise. Every run is 30 m
 
 ## Who did what
 
-Pranav Mehrotra: WarpZero, the CUDA environment and the PyTorch bridge, the shared network, the evaluation code, the experiments, the deck. Jeffrey Wang: the AlphaZero baseline, the PUCT search and its GPU port, most of the report. Snikitha Siddavatam: the bitboard game engine in `interface/`, the profiler and the profile page, the presentation template work.
+Pranav Mehrotra: the original idea and proposal, WarpZero, the CUDA environment and the PyTorch bridge, the shared network, the evaluation code, the experiments, the deck with Snikitha. Jeffrey Wang: the AlphaZero baseline, the PUCT search and its GPU port, most of the report. Snikitha Siddavatam: the bitboard game engine in `interface/`, the profiler and the profile page, the presentation template work.
 
 ## References
 
