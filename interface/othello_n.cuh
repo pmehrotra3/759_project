@@ -1,381 +1,336 @@
-#pragma once // read this file only once even if it is included multiple times
-// ---------------------------------------------------------------------------
+#pragma once
 // othello_n.cuh
 //
-// Othello on an S x S board (S even: 6, 8, 10, 12), for testing how the two
-// agents behave when games get longer (10 x 10 lasts about 96 moves, 12 x 12
-// about 140). The 8 x 8 engine in othello.cuh stores a board in two 64-bit
-// numbers, which cannot hold more than 64 squares; this one stores ONE BYTE
-// PER SQUARE instead:  0 = empty, 1 = black, 2 = white.
-//
-// The rules are exactly the same as on 8 x 8, and so are the conventions:
-//   - squares are numbered sq = row * S + col
-//   - actions 0 .. S*S-1 place a disc, action S*S is "pass"
-//   - black starts on the main diagonal of the centre four squares and moves first
-//     (on 8 x 8 that is squares 27 and 36, the same as rules.cuh)
-// On 8 x 8 this engine must produce exactly the same games as the bitboard
-// engine; test_env_n.py checks that.
-//
-// The second half of the file is the step-by-step environment (the same job
-// as env.cuh, for S x S boards): many games in flat arrays, one action per
-// game per step, finished games restart, and every step writes the network
-// input planes and the legal-action mask.
-// ---------------------------------------------------------------------------
-#include <cstddef>    // size_t
-#include <cstdint>    // uint8_t, int32_t
-#include "env.cuh"    // HD, STATUS_DONE, STATUS_ILLEGAL (shared with the 8 x 8 environment)
+// Othello on an S x S board (S even: 6, 8, 10, 12), one byte per square
+// (0 empty, 1 black, 2 white), since a bitboard cannot hold more than 64
+// squares. Same rules and conventions as othello.cuh: sq = row * S + col,
+// actions 0..S*S-1 place a disc, S*S is pass, black starts on the main
+// diagonal of the centre four and moves first. On 8 x 8 it must produce the
+// same games as the bitboard engine (test_env_n.py checks). The second half
+// is the step environment for S x S, the same job as env.cuh.
+#include <cstddef>
+#include <cstdint>
+#include "env.cuh"
 
-// The 8 directions as (row step, column step)
-#define NDIRS 8                                           // how many directions there are
+// Direction d as (row step, col step): right, left, down, up, then the diagonals.
+#define NDIRS 8
 
-// Row step of direction d: right, left, down, up, then the diagonals
 HD int dir_row(int d) {
-    const int r[8] = {0, 0, 1, -1, 1, 1, -1, -1};         // the row step of each direction
-    return r[d];                                          // the one asked for
+    const int r[8] = {0, 0, 1, -1, 1, 1, -1, -1};
+    return r[d];
 }
 
-// Column step of direction d (the matching column steps)
 HD int dir_col(int d) {
-    const int c[8] = {1, -1, 0, 0, 1, -1, 1, -1};         // the column step of each direction
-    return c[d];                                          // the one asked for
+    const int c[8] = {1, -1, 0, 0, 1, -1, 1, -1};
+    return c[d];
 }
 
-// ---------------------------------------------------------------------------
-// The rules, for one board stored as S*S bytes
-// ---------------------------------------------------------------------------
-
-// Put the four starting discs on an empty board.
 template <int S>
 HD void start_cells(uint8_t *c) {
-    for (int sq = 0; sq < S * S; sq++) {              // every square
-        c[sq] = 0;                                    // empty
+    for (int sq = 0; sq < S * S; sq++) {
+        c[sq] = 0;
     }
 
-    int h = S / 2;                                    // the centre
-    c[(h - 1) * S + (h - 1)] = 1;                     // black, top-left of the centre four
-    c[h * S + h] = 1;                                 // black, bottom-right of the centre four
-    c[(h - 1) * S + h] = 2;                           // white, top-right of the centre four
-    c[h * S + (h - 1)] = 2;                           // white, bottom-left of the centre four
+    int h = S / 2;
+    c[(h - 1) * S + (h - 1)] = 1;
+    c[h * S + h] = 1;
+    c[(h - 1) * S + h] = 2;
+    c[h * S + (h - 1)] = 2;
 }
 
-// Would 'me' playing on empty square (row, col) flip anything in direction d?
-// Returns how many discs would flip in that direction (0 = none).
+// How many discs would flip in direction d if 'me' played on empty (row, col). 0 = none.
 template <int S>
 HD int flips_in_dir(const uint8_t *c, int row, int col, int d, uint8_t me) {
-    uint8_t opp = 3 - me;                             // the other player's colour (1 <-> 2)
-    int r = row + dir_row(d), k = col + dir_col(d);   // the first square in that direction
-    int count = 0;                                    // opponent discs passed so far
+    uint8_t opp = 3 - me;
+    int r = row + dir_row(d), k = col + dir_col(d);
+    int count = 0;
 
-    // Walk over the opponent's discs while we stay on the board
     while (r >= 0 && r < S && k >= 0 && k < S && c[r * S + k] == opp) {
-        count++;                                      // one more that would flip
-        r += dir_row(d);                              // keep walking
-        k += dir_col(d);                              // in the same direction
+        count++;
+        r += dir_row(d);
+        k += dir_col(d);
     }
 
-    // The line ends on our disc (and is still on the board): those discs flip
+    // The run only counts if it ends on one of our discs, still on the board.
     if (count > 0 && r >= 0 && r < S && k >= 0 && k < S && c[r * S + k] == me) {
-        return count;                                 // how many
+        return count;
     }
-    // Ran off the board, hit an empty square, or nothing to flip
     return 0;
 }
 
-// Is it legal for 'me' to play on square sq?
 template <int S>
 HD bool is_legal(const uint8_t *c, int sq, uint8_t me) {
-    if (c[sq] != 0) {                                 // the square is taken
-        return false;                                 // the square must be empty
+    if (c[sq] != 0) {
+        return false;
     }
 
-    int row = sq / S, col = sq % S;                   // its row and column
-    for (int d = 0; d < NDIRS; d++) {                 // try every direction
-        if (flips_in_dir<S>(c, row, col, d, me)) {    // something flips that way
-            return true;                              // one flip is enough
+    int row = sq / S, col = sq % S;
+    for (int d = 0; d < NDIRS; d++) {
+        if (flips_in_dir<S>(c, row, col, d, me)) {
+            return true;
         }
     }
-    return false;                                     // flips nothing: not legal
+    return false;
 }
 
-// Does 'me' have any legal square at all?
 template <int S>
 HD bool has_legal(const uint8_t *c, uint8_t me) {
-    for (int sq = 0; sq < S * S; sq++) {              // every square
-        if (is_legal<S>(c, sq, me)) {                 // this one is legal
-            return true;                              // found one
+    for (int sq = 0; sq < S * S; sq++) {
+        if (is_legal<S>(c, sq, me)) {
+            return true;
         }
     }
-    return false;                                     // none
+    return false;
 }
 
-// Play square sq for 'me' (assumed legal): place the disc and flip the captured lines.
+// Play sq for 'me' (assumed legal): flip the captured runs, then place the disc.
 template <int S>
 HD void play_cell(uint8_t *c, int sq, uint8_t me) {
-    int row = sq / S, col = sq % S;                   // its row and column
+    int row = sq / S, col = sq % S;
 
-    for (int d = 0; d < NDIRS; d++) {                 // every direction
-        int n = flips_in_dir<S>(c, row, col, d, me);  // how many discs flip that way
-        int r = row, k = col;                         // start at the new disc
-        for (int i = 0; i < n; i++) {                 // flip them one by one
-            r += dir_row(d);                          // next square in that direction
-            k += dir_col(d);                          // (both coordinates)
-            c[r * S + k] = me;                        // it becomes ours
+    for (int d = 0; d < NDIRS; d++) {
+        int n = flips_in_dir<S>(c, row, col, d, me);
+        int r = row, k = col;
+        for (int i = 0; i < n; i++) {
+            r += dir_row(d);
+            k += dir_col(d);
+            c[r * S + k] = me;
         }
     }
 
-    c[sq] = me;                                       // and place the new disc
+    c[sq] = me;
 }
 
-// Result seen by 'me' (only meaningful when the game is over): +1 win, 0 draw, -1 loss.
+// Result seen by 'me': +1 win, 0 draw, -1 loss. Only meaningful when the game is over.
 template <int S>
 HD float result_for(const uint8_t *c, uint8_t me) {
-    int diff = 0;                                     // my discs minus theirs
-    for (int sq = 0; sq < S * S; sq++) {              // every square
-        if (c[sq] == me) {                            // one of mine
-            diff += 1;                                // +1 for mine
-        } else if (c[sq] != 0) {                      // one of theirs
-            diff -= 1;                                // -1 for theirs
+    int diff = 0;
+    for (int sq = 0; sq < S * S; sq++) {
+        if (c[sq] == me) {
+            diff += 1;
+        } else if (c[sq] != 0) {
+            diff -= 1;
         }
     }
 
-    if (diff > 0) {                                   // I have more discs
-        return 1.0f;                                  // a win
+    if (diff > 0) {
+        return 1.0f;
     }
-    if (diff < 0) {                                   // I have fewer discs
-        return -1.0f;                                 // a loss
+    if (diff < 0) {
+        return -1.0f;
     }
-    return 0.0f;                                      // equal: a draw
+    return 0.0f;
 }
 
-// Write one game's network input (3 planes of S*S: mine, theirs, my legal moves) and
-// its legal-action mask (S*S + 1 entries, the last one is pass). Returns how many squares are legal.
+// Network input (3 planes of S*S: mine, theirs, my legal moves) and the action mask
+// (S*S + 1 entries, the last is pass, legal only when no square is). Returns the legal count.
 template <int S>
 HD int write_outputs_n(const uint8_t *c, uint8_t me, float *obs, uint8_t *mask) {
-    int legal_count = 0;                              // legal squares found
+    int legal_count = 0;
 
-    for (int sq = 0; sq < S * S; sq++) {              // every square
-        bool legal = is_legal<S>(c, sq, me);          // can I play here?
-        obs[sq] = (c[sq] == me) ? 1.0f : 0.0f;                        // plane 0: my discs
-        obs[S * S + sq] = (c[sq] != 0 && c[sq] != me) ? 1.0f : 0.0f;  // plane 1: their discs
-        obs[2 * S * S + sq] = legal ? 1.0f : 0.0f;                    // plane 2: my legal moves
-        mask[sq] = legal ? 1 : 0;                     // the same, as the action mask
-        legal_count += legal ? 1 : 0;                 // count it
+    for (int sq = 0; sq < S * S; sq++) {
+        bool legal = is_legal<S>(c, sq, me);
+        obs[sq] = (c[sq] == me) ? 1.0f : 0.0f;
+        obs[S * S + sq] = (c[sq] != 0 && c[sq] != me) ? 1.0f : 0.0f;
+        obs[2 * S * S + sq] = legal ? 1.0f : 0.0f;
+        mask[sq] = legal ? 1 : 0;
+        legal_count += legal ? 1 : 0;
     }
 
-    mask[S * S] = (legal_count == 0) ? 1 : 0;         // pass is allowed only when no square is
-    return legal_count;                               // for the caller's game-over test
+    mask[S * S] = (legal_count == 0) ? 1 : 0;
+    return legal_count;
 }
 
-// ---------------------------------------------------------------------------
-// The environment: many S x S games in flat arrays
-// ---------------------------------------------------------------------------
+// Many S x S games in flat arrays, same layout idea as EnvArrays in env.cuh.
 struct EnvNArrays {
-    int       n;        // how many games
-    uint8_t  *cells;    // [n * S*S]          the boards, one byte per square
-    int32_t  *side;     // [n]                who is to move: 0 = black, 1 = white
+    int       n;
+    uint8_t  *cells;    // [n * S*S]          one byte per square
+    int32_t  *side;     // [n]                0 = black to move, 1 = white
     float    *obs;      // [n * 3 * S*S]      network input, seen by the player to move
     uint8_t  *mask;     // [n * (S*S + 1)]    1 where an action is legal
     float    *reward;   // [n]                result of a game that just finished,
                         //                    seen by the player who made the last move
-    uint8_t  *status;   // [n]                STATUS_ flags for what happened on the last step
+    uint8_t  *status;   // [n]                STATUS_ flags for the last step
 };
 
-// Put game i at the start position and write its outputs.
 template <int S>
 HD void envn_reset_one(const EnvNArrays &e, int i) {
-    uint8_t *c = e.cells + (size_t)i * S * S;         // this game's board
-    start_cells<S>(c);                                // the four starting discs
-    e.side[i] = 0;                                    // black to move
-    e.reward[i] = 0.0f;                               // nothing has finished yet
-    e.status[i] = 0;                                  // nothing has happened yet
+    uint8_t *c = e.cells + (size_t)i * S * S;
+    start_cells<S>(c);
+    e.side[i] = 0;
+    e.reward[i] = 0.0f;
+    e.status[i] = 0;
 
-    // The obs and mask rows for black, who moves first
     write_outputs_n<S>(c, 1, e.obs + (size_t)i * 3 * S * S, e.mask + (size_t)i * (S * S + 1));
 }
 
-// Move game i forward by one action (same behaviour as env_step_one in env.cuh).
+// Same behaviour as env_step_one in env.cuh.
 template <int S>
 HD void envn_step_one(const EnvNArrays &e, int i, int action) {
-    // A private copy of the board (faster than working in global memory)
+    // Work on a private copy; much faster than touching global memory per square.
     uint8_t board[S * S];
-    const uint8_t *g = e.cells + (size_t)i * S * S;   // this game's board in the shared arrays
-    for (int sq = 0; sq < S * S; sq++) {              // every square
-        board[sq] = g[sq];                            // copy it in
+    const uint8_t *g = e.cells + (size_t)i * S * S;
+    for (int sq = 0; sq < S * S; sq++) {
+        board[sq] = g[sq];
     }
-    int side = e.side[i];                             // who is to move
-    uint8_t me = (uint8_t)(side + 1);                 // their colour: 1 = black, 2 = white
-    uint8_t status = 0;                               // flags for this step
+    int side = e.side[i];
+    uint8_t me = (uint8_t)(side + 1);
+    uint8_t status = 0;
 
-    // ---- make sure the action is legal (a bad action can never corrupt a board) ----
-    int first = -1;                                   // the lowest legal square, if any
-    for (int sq = 0; sq < S * S && first < 0; sq++) { // scan until one is found
-        if (is_legal<S>(board, sq, me)) {             // this square is legal
-            first = sq;                               // remember it
+    // An illegal action is replaced by the first legal one and flagged.
+    int first = -1;
+    for (int sq = 0; sq < S * S && first < 0; sq++) {
+        if (is_legal<S>(board, sq, me)) {
+            first = sq;
         }
     }
-    bool ok;                                          // is the given action allowed?
-    if (first < 0) {                                  // no legal square
-        ok = (action == S * S);                       // only a pass is allowed
-    } else {                                          // there are legal squares
-        ok = (action >= 0 && action < S * S && is_legal<S>(board, action, me));   // it must be one of them
+    bool ok;
+    if (first < 0) {
+        ok = (action == S * S);
+    } else {
+        ok = (action >= 0 && action < S * S && is_legal<S>(board, action, me));
     }
-    if (!ok) {                                        // not legal
-        if (first < 0) {                              // nothing to play
-            action = S * S;                           // play pass instead
-        } else {                                      // there is something to play
-            action = first;                           // play the first legal square instead
+    if (!ok) {
+        if (first < 0) {
+            action = S * S;
+        } else {
+            action = first;
         }
-        status |= STATUS_ILLEGAL;                     // and report it
+        status |= STATUS_ILLEGAL;
     }
 
-    // ---- play it ----
-    if (action != S * S) {                            // a real move (a pass changes nothing)
-        play_cell<S>(board, action, me);              // place the disc and flip
+    // The turn always switches, also on a pass.
+    if (action != S * S) {
+        play_cell<S>(board, action, me);
     }
-    side ^= 1;                                        // the turn always switches
-    uint8_t next = (uint8_t)(side + 1);               // the new player to move
-    float reward = 0.0f;                              // stays 0 unless the game just ended
+    side ^= 1;
+    uint8_t next = (uint8_t)(side + 1);
+    float reward = 0.0f;
 
-    // ---- outputs for the new mover, and the game-over test ----
-    float *obs = e.obs + (size_t)i * 3 * S * S;       // this game's network input
-    uint8_t *mask = e.mask + (size_t)i * (S * S + 1); // this game's legal mask
-    int legal = write_outputs_n<S>(board, next, obs, mask);   // the new mover's legal squares
-    if (legal == 0 && !has_legal<S>(board, 3 - next)) {       // neither player can move: game over
-        // Seen by the player who made the last move (the other one)
+    // Game over when neither player can move. The reward is for the player who made the
+    // last move, hence the sign flip. Restart in place so the slot keeps producing games.
+    float *obs = e.obs + (size_t)i * 3 * S * S;
+    uint8_t *mask = e.mask + (size_t)i * (S * S + 1);
+    int legal = write_outputs_n<S>(board, next, obs, mask);
+    if (legal == 0 && !has_legal<S>(board, 3 - next)) {
         reward = -result_for<S>(board, next);
-        status |= STATUS_DONE;                        // tell the caller the game finished
-        start_cells<S>(board);                        // restart straight away
-        side = 0;                                     // black to move in the new game
-        write_outputs_n<S>(board, 1, obs, mask);      // outputs for the new game
+        status |= STATUS_DONE;
+        start_cells<S>(board);
+        side = 0;
+        write_outputs_n<S>(board, 1, obs, mask);
     }
 
-    // ---- store the new state ----
-    uint8_t *out = e.cells + (size_t)i * S * S;       // this game's board in the shared arrays
-    for (int sq = 0; sq < S * S; sq++) {              // every square
-        out[sq] = board[sq];                          // copy it back
+    uint8_t *out = e.cells + (size_t)i * S * S;
+    for (int sq = 0; sq < S * S; sq++) {
+        out[sq] = board[sq];
     }
-    e.side[i] = side;                                 // who is to move
-    e.reward[i] = reward;                             // the result (0 if still playing)
-    e.status[i] = status;                             // the flags
+    e.side[i] = side;
+    e.reward[i] = reward;
+    e.status[i] = status;
 }
 
-// CPU versions: one loop over the games (shared between CPU threads when built with OpenMP)
+// CPU versions, shared between threads when built with OpenMP.
 template <int S>
 static inline void envn_reset_cpu(const EnvNArrays &e) {
-    #pragma omp parallel for schedule(static)         // games are independent
-    for (int i = 0; i < e.n; i++) {                   // every game
-        envn_reset_one<S>(e, i);                      // restart it
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < e.n; i++) {
+        envn_reset_one<S>(e, i);
     }
 }
-// Step every game by its action, the same way.
 template <int S>
 static inline void envn_step_cpu(const EnvNArrays &e, const int32_t *actions) {
-    #pragma omp parallel for schedule(static)         // games are independent
-    for (int i = 0; i < e.n; i++) {                   // every game
-        envn_step_one<S>(e, i, actions[i]);           // step it
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < e.n; i++) {
+        envn_step_one<S>(e, i, actions[i]);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Children: the position after each legal move, for one-move lookahead.
-// Each child is described by (parent row, action). The parent is given as
-// network input (plane 0 = the mover's discs, plane 1 = the other player's).
-// The child's network input is written from the point of view of the player
-// to move in the child (the opponent). If the child is a finished game,
-// is_term is set and term_value holds the real result, seen by that player.
-// Works the same on 8 x 8 boards, so the bitboard environment can use it too.
-// ---------------------------------------------------------------------------
+// Children for one-move lookahead: the position after one action, rebuilt from the
+// parent's input planes (plane 0 = mover, plane 1 = opponent). The child's planes are
+// written for the player to move in the child, i.e. the opponent. A finished child gets
+// is_term set and term_value = the real result for that player. Works on 8 x 8 too,
+// so the bitboard environment uses it as well.
 template <int S>
 HD void child_one(const float *parent_obs, int action, float *obs, uint8_t *mask,
                   float *term_value, uint8_t *is_term) {
-    uint8_t c[S * S];                                 // the board, one byte per square
-    for (int sq = 0; sq < S * S; sq++) {              // rebuild it from the parent's input planes
-        if (parent_obs[sq] > 0.5f) {                  // plane 0 is on
-            c[sq] = 1;                                // 1 = the parent's mover
-        } else if (parent_obs[S * S + sq] > 0.5f) {   // plane 1 is on
-            c[sq] = 2;                                // 2 = the other player
-        } else {                                      // neither plane is on
-            c[sq] = 0;                                // empty
+    uint8_t c[S * S];
+    for (int sq = 0; sq < S * S; sq++) {
+        if (parent_obs[sq] > 0.5f) {
+            c[sq] = 1;
+        } else if (parent_obs[S * S + sq] > 0.5f) {
+            c[sq] = 2;
+        } else {
+            c[sq] = 0;
         }
     }
 
-    if (action != S * S) {                            // a real move (a pass changes nothing)
-        play_cell<S>(c, action, 1);                   // play it for the parent's mover
+    if (action != S * S) {
+        play_cell<S>(c, action, 1);
     }
-    // The child's input, seen by the other player (now to move)
     int legal = write_outputs_n<S>(c, 2, obs, mask);
-    bool over = (legal == 0 && !has_legal<S>(c, 1));  // neither player can move: the game is over
-    *is_term = over ? 1 : 0;                          // report it
-    *term_value = over ? result_for<S>(c, 2) : 0.0f;  // the real result, seen by the child's mover
-    if (over) {                                       // a finished game
-        // Keep one action "legal" so a network's softmax stays defined
+    bool over = (legal == 0 && !has_legal<S>(c, 1));
+    *is_term = over ? 1 : 0;
+    *term_value = over ? result_for<S>(c, 2) : 0.0f;
+    // Keep one action legal in a finished child so a softmax over its mask stays defined.
+    if (over) {
         mask[S * S] = 1;
     }
 }
 
-// CPU version: one loop over the children.
 template <int S>
 static inline void children_cpu(int k, const float *parents, const int32_t *parent, const int32_t *action,
                                 float *obs, uint8_t *mask, float *term, uint8_t *is_term) {
-    #pragma omp parallel for schedule(static)         // children are independent
-    for (int j = 0; j < k; j++) {                     // every child
-        // Build it: its parent's planes in, its row in every output
+    #pragma omp parallel for schedule(static)
+    for (int j = 0; j < k; j++) {
         child_one<S>(parents + (size_t)parent[j] * 3 * S * S, action[j], obs + (size_t)j * 3 * S * S,
                      mask + (size_t)j * (S * S + 1), term + j, is_term + j);
     }
 }
 
-#ifdef __CUDACC__ // GPU versions: one thread per game (only when built with nvcc)
-// Kernel: thread j builds child j.
+// GPU versions: one thread per child or per game, queued on the given stream.
+#ifdef __CUDACC__
 template <int S>
 __global__ void children_kernel(int k, const float *parents, const int32_t *parent, const int32_t *action,
                                 float *obs, uint8_t *mask, float *term, uint8_t *is_term) {
-    int j = blockIdx.x * blockDim.x + threadIdx.x;    // which child this thread owns
-    if (j < k) {                                      // threads past the end do nothing
-        // Build it: its parent's planes in, its row in every output
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j < k) {
         child_one<S>(parents + (size_t)parent[j] * 3 * S * S, action[j], obs + (size_t)j * 3 * S * S,
                      mask + (size_t)j * (S * S + 1), term + j, is_term + j);
     }
 }
-// Build every child on the GPU, queued on 'stream'.
 template <int S>
 static inline void children_gpu(int k, const float *parents, const int32_t *parent, const int32_t *action,
                                 float *obs, uint8_t *mask, float *term, uint8_t *is_term,
                                 cudaStream_t stream) {
-    int blocks = (k + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;   // enough blocks for every child
-    // One thread per child
+    int blocks = (k + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;
     children_kernel<S><<<blocks, ENV_THREADS_PER_BLOCK, 0, stream>>>(k, parents, parent, action,
                                                                      obs, mask, term, is_term);
 }
-#endif // end of the children GPU block
+#endif
 
-#ifdef __CUDACC__ // GPU versions: one thread per game (only when built with nvcc)
-// Kernel: thread i restarts game i.
+#ifdef __CUDACC__
 template <int S>
 __global__ void envn_reset_kernel(EnvNArrays e) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;    // which game this thread owns
-    if (i < e.n) {                                    // threads past the end do nothing
-        envn_reset_one<S>(e, i);                      // restart it
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < e.n) {
+        envn_reset_one<S>(e, i);
     }
 }
-// Kernel: thread i moves game i forward by actions[i].
 template <int S>
 __global__ void envn_step_kernel(EnvNArrays e, const int32_t *actions) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;    // which game this thread owns
-    if (i < e.n) {                                    // threads past the end do nothing
-        envn_step_one<S>(e, i, actions[i]);           // step it
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < e.n) {
+        envn_step_one<S>(e, i, actions[i]);
     }
 }
-// Restart every game on the GPU, queued on 'stream'.
 template <int S>
 static inline void envn_reset_gpu(const EnvNArrays &e, cudaStream_t stream) {
-    int blocks = (e.n + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;   // enough blocks for every game
-    envn_reset_kernel<S><<<blocks, ENV_THREADS_PER_BLOCK, 0, stream>>>(e);   // one thread per game
+    int blocks = (e.n + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;
+    envn_reset_kernel<S><<<blocks, ENV_THREADS_PER_BLOCK, 0, stream>>>(e);
 }
-// Step every game on the GPU, queued on 'stream'.
 template <int S>
 static inline void envn_step_gpu(const EnvNArrays &e, const int32_t *actions, cudaStream_t stream) {
-    int blocks = (e.n + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;   // enough blocks for every game
-    envn_step_kernel<S><<<blocks, ENV_THREADS_PER_BLOCK, 0, stream>>>(e, actions);   // one thread per game
+    int blocks = (e.n + ENV_THREADS_PER_BLOCK - 1) / ENV_THREADS_PER_BLOCK;
+    envn_step_kernel<S><<<blocks, ENV_THREADS_PER_BLOCK, 0, stream>>>(e, actions);
 }
-#endif // end of the GPU-only block
+#endif

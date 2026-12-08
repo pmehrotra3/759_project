@@ -1,142 +1,130 @@
-# ---------------------------------------------------------------------------
-# report.py
+# Write results.html, a page of Chart.js graphs, into a run folder.
 #
-# Writes results.html into a run folder: a page of graphs, and nothing else.
-# The written explanation of the results lives in the README.
-#
-#   Run from the project root, after a job has finished:
-#       python eval/report.py runs/train_125782
-#       python eval/report.py runs/sweep_125413        (one line per sub-run)
-#       python eval/report.py runs/compare_125798      (Elo pool + head-to-head)
-#
-# The page draws whatever tables the folder holds:
-#   log.csv            training progress        -> speed, losses, entropy, score vs random
-#   profile.csv        --profile phase timings  -> time per step by phase (CPU and GPU), memory
-#   elo.csv, elo_*.csv Elo per checkpoint       -> Elo against time and against compute
-#   head_to_head.csv   matches between networks -> one bar per match
-#   ladder.csv         Edax ladder              -> ladder score against training time
-# A folder without log.csv but with sub-folders that have one (a sweep) gets
-# all of them on the same axes, named after the sub-folders.
-#
-# The page needs nothing from the cluster: the data is written into the HTML,
-# and Chart.js is loaded from a CDN when the page is opened.
-# ---------------------------------------------------------------------------
-import argparse   # command-line options
-import csv        # reading the tables
-import glob       # finding files by pattern
-import json       # writing the data into the page
-import os         # file paths
+# Draws whatever tables the folder holds: log.csv (training progress),
+# profile.csv (phase timings), elo.csv / elo_*.csv (Elo per checkpoint),
+# head_to_head.csv (one bar per match), ladder.csv (Edax ladder). A folder
+# without log.csv but with sub-folders that have one (a sweep) gets them all
+# on the same axes. --index writes runs/index.html listing every run page.
+# The data is embedded in the HTML; Chart.js is loaded from a CDN.
+import argparse
+import csv
+import glob
+import json
+import os
 
-MAX_POINTS = 600      # at most this many points per line, so a long log does not make a heavy page
-SMOOTH_WINDOW = 20    # moving-average window (in rows) for the noisy per-update speeds and losses
+# Cap points per line and smooth the noisy per-update columns.
+MAX_POINTS = 600
+SMOOTH_WINDOW = 20
 
 
 def read_csv(path):
     """Read a CSV file into a list of dicts, one per row."""
-    with open(path, newline="") as fh:          # open the file
-        return list(csv.DictReader(fh))         # every row as {column name: text}
+    with open(path, newline="") as fh:
+        return list(csv.DictReader(fh))
 
 
 def column(rows, name, scale=1.0):
     """One column of a table as floats (None where the cell is empty)."""
-    values = []                                 # the column
+    values = []
 
-    for row in rows:                            # every row
-        text = row.get(name, "")                # the cell, or "" if the column is missing
+    for row in rows:
+        text = row.get(name, "")
 
-        if text == "" or text is None:          # an empty cell
-            values.append(None)                 # keep the row's place, with no value
-        else:                                   # a number
-            values.append(float(text) * scale)  # in the unit the chart wants
+        if text == "" or text is None:
+            values.append(None)
+        else:
+            values.append(float(text) * scale)
 
-    return values                               # same length as the table
+    return values
 
 
 def smooth(values, window=SMOOTH_WINDOW):
     """Moving average over the last 'window' values, skipping empty cells."""
-    out = []                                    # the smoothed values
+    out = []
 
-    for i in range(len(values)):                # one output per input
-        chunk = values[max(0, i - window + 1):i + 1]          # the last 'window' values up to this one
-        chunk = [v for v in chunk if v is not None]           # without the empty cells
+    for i in range(len(values)):
+        chunk = values[max(0, i - window + 1):i + 1]
+        chunk = [v for v in chunk if v is not None]
 
-        if chunk:                               # something to average
-            out.append(sum(chunk) / len(chunk))   # the average
-        else:                                   # nothing but empty cells so far
-            out.append(None)                    # stays empty
+        if chunk:
+            out.append(sum(chunk) / len(chunk))
+        else:
+            out.append(None)
 
-    return out                                  # same length as the input
+    return out
 
 
 def thin(xs, ys):
     """Keep at most MAX_POINTS evenly spaced points of a line, always including the last one."""
-    if len(xs) <= MAX_POINTS:                   # short enough already
-        return xs, ys                           # unchanged
+    if len(xs) <= MAX_POINTS:
+        return xs, ys
 
-    step = (len(xs) - 1) / (MAX_POINTS - 1)     # distance between the points we keep
-    picked = [round(i * step) for i in range(MAX_POINTS)]   # their positions
+    step = (len(xs) - 1) / (MAX_POINTS - 1)
+    picked = [round(i * step) for i in range(MAX_POINTS)]
 
-    return [xs[i] for i in picked], [ys[i] for i in picked]   # the thinned line
+    return [xs[i] for i in picked], [ys[i] for i in picked]
 
 
 def points(xs, ys):
     """Pair up two columns into {x, y} points, dropping rows where either is empty."""
-    kept_x = []                                 # x values of the complete rows
-    kept_y = []                                 # their y values
+    kept_x = []
+    kept_y = []
 
-    for x, y in zip(xs, ys):                    # every row
-        if x is not None and y is not None:     # both cells present
-            kept_x.append(x)                    # keep x
-            kept_y.append(y)                    # keep y
+    for x, y in zip(xs, ys):
+        if x is not None and y is not None:
+            kept_x.append(x)
+            kept_y.append(y)
 
-    kept_x, kept_y = thin(kept_x, kept_y)       # not too many points
+    kept_x, kept_y = thin(kept_x, kept_y)
 
-    return [{"x": x, "y": y} for x, y in zip(kept_x, kept_y)]   # the form Chart.js reads
+    return [{"x": x, "y": y} for x, y in zip(kept_x, kept_y)]
 
 
 def find_runs(folder):
-    """The training logs under a folder, as (label, path to log.csv):
-    the folder's own log.csv, its sub-folders' log.csv, and log_<name>.csv files copied in by a comparison job."""
-    own = os.path.join(folder, "log.csv")       # the folder's own log
+    """Training logs under a folder as (label, path): its own log.csv, sub-folder logs,
+    or log_<name>.csv files copied in by a comparison job."""
+    own = os.path.join(folder, "log.csv")
 
-    if os.path.exists(own):                     # the folder is one run
-        return [(os.path.basename(folder.rstrip("/")), own)]   # named after itself
+    if os.path.exists(own):
+        return [(os.path.basename(folder.rstrip("/")), own)]
 
-    runs = []                                   # (label, log path) of every run found
+    runs = []
 
-    for path in sorted(glob.glob(os.path.join(folder, "*", "log.csv"))):   # every sub-folder with a log
-        runs.append((os.path.basename(os.path.dirname(path)), path))        # named after the sub-folder
+    for path in sorted(glob.glob(os.path.join(folder, "*", "log.csv"))):
+        runs.append((os.path.basename(os.path.dirname(path)), path))
 
-    for path in sorted(glob.glob(os.path.join(folder, "log_*.csv"))):      # logs copied in by a comparison job
-        label = os.path.basename(path)[len("log_"):-len(".csv")]           # the name between log_ and .csv
-        runs.append((label, path))              # one run each
+    for path in sorted(glob.glob(os.path.join(folder, "log_*.csv"))):
+        label = os.path.basename(path)[len("log_"):-len(".csv")]
+        runs.append((label, path))
 
-    return runs                                 # in name order
+    return runs
 
 
 def find_elo_tables(folder, runs):
     """Elo tables: each run's own elo.csv, plus any elo_<name>.csv copied into the folder."""
-    tables = []                                 # (label, path) of every table
+    tables = []
 
-    for label, log_path in runs:                # every training run
-        if os.path.basename(log_path) != "log.csv":   # a copied log, not a run folder
-            continue                            # its Elo table is found below, as elo_<name>.csv
+    for label, log_path in runs:
+        # A copied log has no elo.csv next to it; its table is elo_<name>.csv below.
+        if os.path.basename(log_path) != "log.csv":
+            continue
 
-        path = os.path.join(os.path.dirname(log_path), "elo.csv")   # the run's own ratings, if it was rated
+        path = os.path.join(os.path.dirname(log_path), "elo.csv")
 
-        if os.path.exists(path):                # it was
-            tables.append((label, path))        # one line, named after the run
+        if os.path.exists(path):
+            tables.append((label, path))
 
-    for path in sorted(glob.glob(os.path.join(folder, "elo_*.csv"))):   # tables copied in by a comparison job
-        label = os.path.basename(path)[len("elo_"):-len(".csv")]        # the name between elo_ and .csv
-        tables.append((label, path))            # one line each
+    for path in sorted(glob.glob(os.path.join(folder, "elo_*.csv"))):
+        label = os.path.basename(path)[len("elo_"):-len(".csv")]
+        tables.append((label, path))
 
-    return tables                               # all of them
+    return tables
 
 
 def training_charts(runs):
     """Charts built from the training logs: speed, losses, entropy and score against a random player."""
-    specs = [                                   # (column, title, y label, smooth it?)
+    # (column, title, y label, smooth?)
+    specs = [
         ("steps_per_s", "Self-play moves per second", "moves / s", True),
         ("games_per_s", "Games finished per second", "games / s", True),
         ("policy_loss", "Policy loss", "loss", True),
@@ -144,283 +132,289 @@ def training_charts(runs):
         ("entropy", "Policy entropy", "nats", True),
         ("score_vs_random", "Score against a random player", "score (1 = all wins)", False),
     ]
-    charts = []                                 # one chart per column that has data
+    charts = []
 
-    for name, title, y_label, smoothed in specs:   # every chart
-        lines = []                              # one line per run
+    for name, title, y_label, smoothed in specs:
+        lines = []
 
-        for label, log_path in runs:            # every run
-            rows = read_csv(log_path)           # its training log
-            minutes = column(rows, "seconds", 1 / 60)       # training time in minutes
-            ys = column(rows, name)             # the column to draw
+        for label, log_path in runs:
+            rows = read_csv(log_path)
+            minutes = column(rows, "seconds", 1 / 60)
+            ys = column(rows, name)
 
-            if smoothed:                        # noisy per-update values
-                ys = smooth(ys)                 # average them
+            if smoothed:
+                ys = smooth(ys)
 
-            data = points(minutes, ys)          # the line's points
+            data = points(minutes, ys)
 
-            if data:                            # the run has this column
-                lines.append({"label": label, "data": data})   # add the line
+            if data:
+                lines.append({"label": label, "data": data})
 
-        if lines:                               # at least one run has it
-            # One line chart against training time, with every run's line
+        if lines:
             charts.append({"kind": "line", "title": title, "x": "training time (minutes)",
                            "y": y_label, "lines": lines})
 
-    return charts                               # the training charts
+    return charts
 
 
-PROFILE_SKIP = 5      # first steps of a profile left out of the averages (one-time set-up), as in profiler.py
+# First steps of a profile are one-time set-up; left out of averages, as in profiler.py.
+PROFILE_SKIP = 5
 
 
 def profile_steps(rows):
-    """One profile.csv as {step: {phase: (cpu_ms, gpu_ms or None)}} plus {step: (seconds, peak_mb or None, wall_ms)}."""
-    phases = {}                                 # step -> phase -> times
-    totals = {}                                 # step -> (job seconds, peak memory)
+    """profile.csv -> ({step: {phase: (cpu_ms, gpu_ms|None)}}, {step: (seconds, peak_mb|None, wall_ms)})."""
+    phases = {}
+    totals = {}
 
-    for row in rows:                            # every row: one phase of one step
-        step = int(row["step"])                 # which step
-        gpu = float(row["gpu_ms"]) if row["gpu_ms"] else None   # GPU time, if it was measured
+    for row in rows:
+        step = int(row["step"])
+        gpu = float(row["gpu_ms"]) if row["gpu_ms"] else None
 
-        if row["phase"] == "total":             # the step's own row
-            peak = float(row["peak_mb"]) if row["peak_mb"] else None   # its memory peak, if measured
-            totals[step] = (float(row["seconds"]), peak, float(row["cpu_ms"]))   # when it ended, peak, wall ms
-        else:                                   # a phase of the step
-            phases.setdefault(step, {})[row["phase"]] = (float(row["cpu_ms"]), gpu)   # its times
+        # The 'total' row carries the step's wall time and memory peak.
+        if row["phase"] == "total":
+            peak = float(row["peak_mb"]) if row["peak_mb"] else None
+            totals[step] = (float(row["seconds"]), peak, float(row["cpu_ms"]))
+        else:
+            phases.setdefault(step, {})[row["phase"]] = (float(row["cpu_ms"]), gpu)
 
-    return phases, totals                       # both, keyed by step
+    return phases, totals
 
 
 def stack_names(names):
-    """The phases a stacked bar shows: a phase that has parts ("search.net", ...) is shown as its parts."""
-    parents = {n.split(".", 1)[0] for n in names if "." in n}   # phases that have parts
-    shown = []                                  # in order
+    """Phases to stack: a phase with parts ("search.net", ...) is shown as its parts."""
+    parents = {n.split(".", 1)[0] for n in names if "." in n}
+    shown = []
 
-    for name in names:                          # every phase, in the order first seen
-        if name in parents:                     # it has parts
-            continue                            # its parts stand in for it
-        shown.append(name)                      # a phase without parts, or a part
+    for name in names:
+        if name in parents:
+            continue
+        shown.append(name)
 
-    return shown                                # what to stack
+    return shown
 
 
 def profile_charts(runs):
     """Charts from profile.csv (written with --profile): where each step's time goes, per run."""
-    profiles = []                               # (label, phases by step, totals by step)
+    profiles = []
 
-    for label, run in runs:                     # every run
-        path = os.path.join(run, "profile.csv") # its profile, if it was profiled
-        if os.path.exists(path):                # it was
-            profiles.append((label,) + profile_steps(read_csv(path)))   # read it
+    for label, run in runs:
+        path = os.path.join(run, "profile.csv")
+        if os.path.exists(path):
+            profiles.append((label,) + profile_steps(read_csv(path)))
 
-    if not profiles:                            # nothing was profiled
-        return []                               # no charts
+    if not profiles:
+        return []
 
-    names = []                                  # every phase name, in the order first seen
-    for _, phases, _ in profiles:               # every run
-        for step_phases in phases.values():     # every step
-            for name in step_phases:            # every phase in it
-                if name not in names:           # new
-                    names.append(name)          # remember it
-    if "other" in names:                        # "other" always goes last
-        names.remove("other")                   # out
-        names.append("other")                   # and back in at the end
-    shown = stack_names(names)                  # what the stacked bars show
+    names = []
+    # Phase names in order of first appearance, 'other' always last.
+    for _, phases, _ in profiles:
+        for step_phases in phases.values():
+            for name in step_phases:
+                if name not in names:
+                    names.append(name)
+    if "other" in names:
+        names.remove("other")
+        names.append("other")
+    shown = stack_names(names)
 
-    charts = []                                 # the profile charts
-    for clock, index in (("CPU", 0), ("GPU", 1)):   # CPU clock first, then GPU timers
-        series = {name: [] for name in shown}   # phase -> one average per run
-        labels = []                             # one bar per run
-        any_value = False                       # did this clock measure anything?
+    charts = []
+    # One stacked bar per run, for the CPU clock and for the GPU timers.
+    for clock, index in (("CPU", 0), ("GPU", 1)):
+        series = {name: [] for name in shown}
+        labels = []
+        any_value = False
 
-        for label, phases, _ in profiles:       # every run
-            steady = [s for s in phases if s > PROFILE_SKIP] or list(phases)   # leave out the warm-up
-            labels.append(label)                # the bar's name
+        for label, phases, _ in profiles:
+            steady = [s for s in phases if s > PROFILE_SKIP] or list(phases)
+            labels.append(label)
 
-            for name in shown:                  # every phase
-                values = [phases[s][name][index] for s in steady if name in phases[s]]   # its times
-                values = [v for v in values if v is not None]   # only the measured ones
-                if values:                      # it ran and was measured
-                    any_value = True            # this chart has something in it
-                # Averaged over ALL steps, so a phase that runs every 100 steps counts as 1/100 of its time
+            for name in shown:
+                values = [phases[s][name][index] for s in steady if name in phases[s]]
+                values = [v for v in values if v is not None]
+                if values:
+                    any_value = True
+                # Averaged over all steady steps, so a phase that runs every 100 steps
+                # counts as 1/100 of its time.
                 series[name].append(round(sum(values) / max(len(steady), 1), 3))
 
-        if not any_value:                       # nothing measured on this clock (a CPU run has no GPU times)
-            continue                            # no chart
-        if clock == "CPU":                      # CPU clock: what Python waited for
+        if not any_value:
+            continue
+        if clock == "CPU":
             title = "Time per step by phase (ms, wall clock)"
-        else:                                   # GPU timers: what the GPU worked on
+        else:
             title = "GPU time per step by phase (ms, first GPU)"
-        # "search.net" -> "search: net"; each phase keeps one colour in every chart; phases always at 0 left out
+        # 'search.net' -> 'search: net'; a phase keeps one colour across charts;
+        # phases that are always 0 are dropped.
         stacks = [{"label": name.replace(".", ": "), "values": series[name], "color": shown.index(name)}
                   for name in shown if any(series[name])]
-        # One stacked bar per run
         charts.append({"kind": "stack", "title": title, "x": "ms per step", "labels": labels, "stacks": stacks})
 
-    if len(profiles) == 1:                      # one run: also show how the phases change during training
-        label, phases, totals = profiles[0]     # its profile
-        steps = sorted(s for s in phases if s in totals)   # steps with a time
-        minutes = [totals[s][0] / 60 for s in steps]       # job time in minutes
-        lines = []                              # one line per phase
+    # A single run also gets phase time over training. eval is a rare spike
+    # that would hide everything else, so it stays out of this chart.
+    if len(profiles) == 1:
+        label, phases, totals = profiles[0]
+        steps = sorted(s for s in phases if s in totals)
+        minutes = [totals[s][0] / 60 for s in steps]
+        lines = []
 
-        for name in shown:                      # every phase (a phase with parts as its parts)
-            if name == "eval":                  # a rare spike that hides everything else
-                continue                        # (it is in the stacked bar, averaged)
-            ys = [phases[s][name][0] if name in phases[s] else None for s in steps]   # its CPU ms per step
-            data = points(minutes, smooth(ys))  # smoothed against time
-            if data:                            # it has points
-                # One line, in the same colour as the phase's part of the stacked bar
+        for name in shown:
+            if name == "eval":
+                continue
+            ys = [phases[s][name][0] if name in phases[s] else None for s in steps]
+            data = points(minutes, smooth(ys))
+            if data:
                 lines.append({"label": name.replace(".", ": "), "data": data, "color": shown.index(name)})
         charts.append({"kind": "line", "title": "Phase time during training (ms per step, smoothed)",
                        "x": "job time (minutes)", "y": "ms per step", "lines": lines})
 
-    memory = []                                 # one line per run that measured GPU memory
-    for label, _, totals in profiles:           # every run
-        steps = sorted(totals)                  # in order
-        data = points([totals[s][0] / 60 for s in steps], [totals[s][1] for s in steps])   # peak MB over time
-        if data:                                # it ran on a GPU
-            memory.append({"label": label, "data": data})   # one line
-    if memory:                                  # at least one did
+    # Peak GPU memory per step, for runs that measured it.
+    memory = []
+    for label, _, totals in profiles:
+        steps = sorted(totals)
+        data = points([totals[s][0] / 60 for s in steps], [totals[s][1] for s in steps])
+        if data:
+            memory.append({"label": label, "data": data})
+    if memory:
         charts.append({"kind": "line", "title": "Peak GPU memory per step", "x": "job time (minutes)",
                        "y": "MB", "lines": memory})
 
-    return charts                               # the profile charts
+    return charts
 
 
-PROFILE_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile_page.html")   # its template
+# Template for the interactive profile explorer.
+PROFILE_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile_page.html")
 
 
 def profile_page_data(runs):
     """Everything the interactive profile page needs: every step of every profiled run, phase by phase."""
-    out = []                                    # one entry per profiled run
+    out = []
 
-    for label, run in runs:                     # every run
-        path = os.path.join(run, "profile.csv") # its profile, if it was profiled
-        if not os.path.exists(path):            # it was not
-            continue                            # skip it
-        phases, totals = profile_steps(read_csv(path))   # read it
-        steps = sorted(totals)                  # every finished step, in order
+    for label, run in runs:
+        path = os.path.join(run, "profile.csv")
+        if not os.path.exists(path):
+            continue
+        phases, totals = profile_steps(read_csv(path))
+        steps = sorted(totals)
 
-        names = []                              # every phase name, in the order first seen
-        for s in steps:                         # every step
-            for name in phases.get(s, {}):      # every phase in it
-                if name not in names:           # new
-                    names.append(name)          # remember it
-        if "other" in names:                    # "other" always goes last
-            names.remove("other")               # out
-            names.append("other")               # and back in at the end
+        names = []
+        for s in steps:
+            for name in phases.get(s, {}):
+                if name not in names:
+                    names.append(name)
+        if "other" in names:
+            names.remove("other")
+            names.append("other")
 
-        def times(name, index):                 # one phase's times on one clock, one per step (None = did not run)
-            values = []                         # the series
-            for s in steps:                     # every step
-                cell = phases.get(s, {}).get(name)   # (cpu_ms, gpu_ms) or nothing
-                if cell is None or cell[index] is None:   # did not run, or not measured on this clock
-                    values.append(None)         # a gap
-                else:                           # measured
-                    values.append(round(cell[index], 3))   # in ms
-            return values                       # one per step
+        # One phase's per-step times on one clock; None where it did not run.
+        def times(name, index):
+            values = []
+            for s in steps:
+                cell = phases.get(s, {}).get(name)
+                if cell is None or cell[index] is None:
+                    values.append(None)
+                else:
+                    values.append(round(cell[index], 3))
+            return values
 
-        cpu = {name: times(name, 0) for name in names}   # CPU clock: every phase
-        gpu = {}                                # GPU timers: only the phases that have them
-        for name in names:                      # every phase
-            series = times(name, 1)             # its GPU times
-            if any(v is not None for v in series):   # measured at least once
-                gpu[name] = series              # keep it
+        cpu = {name: times(name, 0) for name in names}
+        gpu = {}
+        for name in names:
+            series = times(name, 1)
+            if any(v is not None for v in series):
+                gpu[name] = series
 
-        peak = [totals[s][1] for s in steps]    # peak GPU memory per step (None on the CPU)
-        out.append({"label": label, "phases": names, "step": steps,   # names, then the step numbers
-                    "sec": [round(totals[s][0], 2) for s in steps],   # job time at the end of each step
-                    "total": [round(totals[s][2], 3) for s in steps], # wall-clock ms of each step
-                    "cpu": cpu, "gpu": gpu or None,                   # per-phase times on each clock
-                    "peak": peak if any(p is not None for p in peak) else None})   # memory, if measured
+        peak = [totals[s][1] for s in steps]
+        out.append({"label": label, "phases": names, "step": steps,
+                    "sec": [round(totals[s][0], 2) for s in steps],
+                    "total": [round(totals[s][2], 3) for s in steps],
+                    "cpu": cpu, "gpu": gpu or None,
+                    "peak": peak if any(p is not None for p in peak) else None})
 
-    return out                                  # every profiled run
+    return out
 
 
 def write_profile_page(folder, runs, title):
-    """Write profile.html: the interactive profile explorer. Returns True if there was a profile to show."""
-    data = profile_page_data(runs)              # every profiled run
-    if not data:                                # none
-        return False                            # no page
+    """Write profile.html, the interactive explorer. Returns True if there was a profile to show."""
+    data = profile_page_data(runs)
+    if not data:
+        return False
 
-    with open(PROFILE_PAGE) as fh:              # the page template
-        page = fh.read()                        # as text
+    with open(PROFILE_PAGE) as fh:
+        page = fh.read()
     payload = json.dumps({"title": title, "skip": PROFILE_SKIP, "runs": data}, separators=(",", ":"))
-    payload = payload.replace("</", "<\\/")     # a run name can never close the <script> early
-    page = page.replace("__TITLE__", title).replace("__DATA__", payload)   # fill it in
+    # A run name must not be able to close the <script> early.
+    payload = payload.replace("</", "<\\/")
+    page = page.replace("__TITLE__", title).replace("__DATA__", payload)
 
-    out_path = os.path.join(folder, "profile.html")   # next to results.html
-    with open(out_path, "w") as fh:             # write it
-        fh.write(page)                          # in one go
-    print(f"wrote {out_path} ({len(data)} profiled run{'s' if len(data) > 1 else ''})")   # say so
-    return True                                 # there is a page to link to
+    out_path = os.path.join(folder, "profile.html")
+    with open(out_path, "w") as fh:
+        fh.write(page)
+    print(f"wrote {out_path} ({len(data)} profiled run{'s' if len(data) > 1 else ''})")
+    return True
 
 
 def elo_charts(tables):
     """Elo above a random player, against training time and against training compute."""
-    axes = [                                    # (column, scale, x label, title)
+    # (column, scale, x label, title): Elo against time, then against compute.
+    axes = [
         ("seconds", 1 / 60, "training time (minutes)", "Elo against training time"),
         ("flops", 1e-15, "training compute (PFLOPs)", "Elo against training compute"),
     ]
-    charts = []                                 # the two Elo charts
+    charts = []
 
-    for x_name, scale, x_label, title in axes:  # time, then compute
-        lines = []                              # one line per table
+    for x_name, scale, x_label, title in axes:
+        lines = []
 
-        for label, path in tables:              # every Elo table
-            rows = read_csv(path)               # one row per checkpoint
-            data = points(column(rows, x_name, scale), column(rows, "elo"))   # Elo against the chosen axis
-            lines.append({"label": label, "data": data})   # add the line
+        for label, path in tables:
+            rows = read_csv(path)
+            data = points(column(rows, x_name, scale), column(rows, "elo"))
+            lines.append({"label": label, "data": data})
 
-        if lines:                               # there is something to draw
-            # One line chart with a dot per checkpoint
+        if lines:
             charts.append({"kind": "line", "title": title, "x": x_label, "y": "Elo above random",
                            "lines": lines, "dots": True})
 
-    return charts                               # the Elo charts
+    return charts
 
 
 def head_to_head_chart(folder):
     """One horizontal bar per match in head_to_head.csv: A's score, with 50% marked as even."""
-    path = os.path.join(folder, "head_to_head.csv")   # written by eval/head_to_head.py --csv
+    path = os.path.join(folder, "head_to_head.csv")
 
-    if not os.path.exists(path):                # no matches recorded
-        return []                               # no chart
+    if not os.path.exists(path):
+        return []
 
-    rows = read_csv(path)                       # one row per match
-    labels = [row["label"] for row in rows]     # the match names
-    scores = [float(row["score"]) * 100 for row in rows]   # A's score in percent
+    rows = read_csv(path)
+    labels = [row["label"] for row in rows]
+    scores = [float(row["score"]) * 100 for row in rows]
 
-    # One bar chart, a bar per match
     return [{"kind": "bars", "title": "Head-to-head: A's score (%)", "x": "score (%)",
              "labels": labels, "values": scores}]
 
 
 def ladder_chart(folder):
     """Edax ladder score against training time, one line per run in ladder.csv."""
-    path = os.path.join(folder, "ladder.csv")   # written by eval/edax_ladder.py
+    path = os.path.join(folder, "ladder.csv")
 
-    if not os.path.exists(path):                # no ladder was run
-        return []                               # no chart
+    if not os.path.exists(path):
+        return []
 
-    by_run = {}                                 # run name -> its points
+    by_run = {}
 
-    for row in read_csv(path):                  # one row per checkpoint
-        point = {"x": float(row["seconds"]) / 60, "y": float(row["ladder"])}   # minutes trained, ladder score
-        by_run.setdefault(row["run"], []).append(point)   # under its run
+    for row in read_csv(path):
+        point = {"x": float(row["seconds"]) / 60, "y": float(row["ladder"])}
+        by_run.setdefault(row["run"], []).append(point)
 
-    lines = []                                  # one line per run
+    lines = []
 
-    for run, data in by_run.items():            # every run
-        lines.append({"label": run, "data": sorted(data, key=lambda p: p["x"])})   # points in time order
+    for run, data in by_run.items():
+        lines.append({"label": run, "data": sorted(data, key=lambda p: p["x"])})
 
-    # One line chart with a dot per checkpoint
     return [{"kind": "line", "title": "Edax ladder score", "x": "training time (minutes)",
              "y": "levels beaten", "lines": lines, "dots": True}]
 
 
-# The page: colour tokens for light and dark, a grid of chart cards, and a script that draws them.
-# __TITLE__ and __CHARTS__ are filled in by main().
+# Graph page template. __TITLE__, __CHARTS__ and __LINKS__ are filled in by main().
 PAGE = """<!doctype html>
 <html lang="en">
 <head>
@@ -525,7 +519,7 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", dra
 """
 
 
-# The index page: one row per run folder that has a graph page
+# Index page template, one table per job kind. __GROUPS__ is filled in by write_index().
 INDEX = """<!doctype html>
 <html lang="en">
 <head>
@@ -564,90 +558,92 @@ __GROUPS__
 
 def graph_titles(page_path):
     """The chart titles written into a results.html, read back from its data."""
-    with open(page_path) as fh:                 # read the page
-        text = fh.read()                        # as text
+    with open(page_path) as fh:
+        text = fh.read()
 
-    start = text.find("const CHARTS = ")         # the data line
-    end = text.find(";", start)                 # ends at the first semicolon
-    charts = json.loads(text[start + len("const CHARTS = "):end])   # back into Python
+    # The chart specs sit in the page as one JSON line; read them back for the index.
+    start = text.find("const CHARTS = ")
+    end = text.find(";", start)
+    charts = json.loads(text[start + len("const CHARTS = "):end])
 
-    return [c["title"] for c in charts]         # the titles in page order
+    return [c["title"] for c in charts]
 
 
 def write_index(runs_folder):
     """Write runs/index.html: a table of every job folder that has a results.html, grouped by kind."""
-    groups = {}                                 # kind -> list of (folder name, titles)
+    groups = {}
 
-    for name in sorted(os.listdir(runs_folder)):   # every entry of the runs folder
-        page = os.path.join(runs_folder, name, "results.html")   # its graph page, if any
+    for name in sorted(os.listdir(runs_folder)):
+        page = os.path.join(runs_folder, name, "results.html")
 
-        if not os.path.exists(page):            # no page: nothing to list
-            continue                            # skip it
+        if not os.path.exists(page):
+            continue
 
-        kind = name.rsplit("_", 1)[0]           # the part before the job id
-        groups.setdefault(kind, []).append((name, graph_titles(page)))   # under its kind
+        # Group by the part before the job id (compare_123 -> compare).
+        kind = name.rsplit("_", 1)[0]
+        groups.setdefault(kind, []).append((name, graph_titles(page)))
 
-    sections = []                               # one HTML section per kind
+    sections = []
 
-    for kind in sorted(groups):                 # kinds in name order
-        rows = []                               # one row per folder
+    for kind in sorted(groups):
+        rows = []
 
-        for name, titles in groups[kind]:       # every folder of this kind
-            link = f'<a href="{name}/results.html">{name}</a>'   # link to its page
+        for name, titles in groups[kind]:
+            link = f'<a href="{name}/results.html">{name}</a>'
             rows.append(f"<tr><td>{link}</td><td class=\"g\">{', '.join(titles)}</td></tr>")
 
-        table = "<table><tr><th>Run</th><th>Graphs</th></tr>" + "".join(rows) + "</table>"   # the table
-        sections.append(f"<h2>{kind} ({len(rows)})</h2>\n{table}")   # with a heading
+        table = "<table><tr><th>Run</th><th>Graphs</th></tr>" + "".join(rows) + "</table>"
+        sections.append(f"<h2>{kind} ({len(rows)})</h2>\n{table}")
 
-    out_path = os.path.join(runs_folder, "index.html")   # the index lives in the runs folder
+    out_path = os.path.join(runs_folder, "index.html")
 
-    with open(out_path, "w") as fh:             # write it
-        fh.write(INDEX.replace("__GROUPS__", "\n".join(sections)))   # with the sections filled in
+    with open(out_path, "w") as fh:
+        fh.write(INDEX.replace("__GROUPS__", "\n".join(sections)))
 
-    print(f"wrote {out_path} ({sum(len(g) for g in groups.values())} runs)")   # say what was written
+    print(f"wrote {out_path} ({sum(len(g) for g in groups.values())} runs)")
 
 
 def main():
-    p = argparse.ArgumentParser(description="Write a page of graphs into a run folder")   # the option reader
-    p.add_argument("folder", help="a run folder (log.csv inside) or a job folder with sub-runs")   # what to draw
-    p.add_argument("--title", default="", help="page title (default: the folder name)")   # optional title
+    p = argparse.ArgumentParser(description="Write a page of graphs into a run folder")
+    p.add_argument("folder", help="a run folder (log.csv inside) or a job folder with sub-runs")
+    p.add_argument("--title", default="", help="page title (default: the folder name)")
     p.add_argument("--index", action="store_true", help="instead: write index.html listing every run page in the folder")
-    args = p.parse_args()                       # read the options
+    args = p.parse_args()
 
-    folder = args.folder.rstrip("/")            # without a trailing slash
+    folder = args.folder.rstrip("/")
 
-    if args.index:                              # the index of all runs, not one run's graphs
-        write_index(folder)                     # write it
-        return                                  # done
+    if args.index:
+        write_index(folder)
+        return
 
-    runs = find_runs(folder)                    # the training runs in it
+    runs = find_runs(folder)
 
-    charts = []                                 # every chart the page will show
-    charts += training_charts(runs)             # from the training logs
-    charts += profile_charts(runs)              # from the profiles (runs trained with --profile)
-    charts += elo_charts(find_elo_tables(folder, runs))   # from the Elo tables
-    charts += head_to_head_chart(folder)        # from the matches
-    charts += ladder_chart(folder)              # from the Edax ladder
+    charts = []
+    charts += training_charts(runs)
+    charts += profile_charts(runs)
+    charts += elo_charts(find_elo_tables(folder, runs))
+    charts += head_to_head_chart(folder)
+    charts += ladder_chart(folder)
 
-    if not charts:                              # nothing found at all
-        # Stop with a clear message
+    if not charts:
         raise SystemExit(f"nothing to draw in {folder}: no log.csv, elo.csv, head_to_head.csv or ladder.csv")
 
-    title = args.title or os.path.basename(folder)   # the page title
-    if write_profile_page(folder, runs, title): # profiled runs get the interactive explorer too...
-        links = ' <a href="profile.html">Explore the profile interactively &rarr;</a>'   # ...linked from here
-    else:                                       # no profile
-        links = ""                              # no link
-    page = PAGE.replace("__TITLE__", title).replace("__CHARTS__", json.dumps(charts))   # fill in the page
-    page = page.replace("__LINKS__", links)     # and the link, if any
+    title = args.title or os.path.basename(folder)
+    # Profiled runs also get the interactive explorer, linked from the graph page.
+    if write_profile_page(folder, runs, title):
+        links = ' <a href="profile.html">Explore the profile interactively &rarr;</a>'
+    else:
+        links = ""
+    page = PAGE.replace("__TITLE__", title).replace("__CHARTS__", json.dumps(charts))
+    page = page.replace("__LINKS__", links)
 
-    out_path = os.path.join(folder, "results.html")   # next to the data it shows
+    out_path = os.path.join(folder, "results.html")
 
-    with open(out_path, "w") as fh:             # write the page
-        fh.write(page)                          # in one go
+    with open(out_path, "w") as fh:
+        fh.write(page)
 
-    print(f"wrote {out_path} ({len(charts)} graphs)")   # say what was written
+    print(f"wrote {out_path} ({len(charts)} graphs)")
 
 
-if __name__ == "__main__":   # only when run as a program, not when imported
-    main()                   # write the page
+if __name__ == "__main__":
+    main()
