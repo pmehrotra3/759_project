@@ -37,7 +37,7 @@ Code: \url{https://github.com/pmehrotra3/759_project}}
 \maketitle
 
 \begin{abstract}
-WarpZero trains an Othello agent with no tree search during self-play. Thousands of games run side by side on the GPU, with one CUDA thread per game, and one batched forward pass of the network picks the next move in every game at once. The network learns with an actor-critic setup and multi-step Temporal Difference targets. At equal hardware, WarpZero beats our AlphaZero baseline on $8\times8$, $10\times10$ and $12\times12$ boards in every matchup we tried. It plays 6.7 to 12.5$\times$ more self-play moves per second. It also learns more per FLOP: compared at the same amount of network compute, WarpZero's Elo is higher at every point.
+WarpZero trains an Othello agent with no tree search during self-play. Thousands of games run side by side on the GPU, with one CUDA thread per game, and one batched forward pass of the network picks the next move in every game at once. The network learns with an actor-critic setup and multi-step Temporal Difference targets. Given the same GPU and the same 30 minutes of training, WarpZero beats our AlphaZero baseline on $8\times8$, $10\times10$ and $12\times12$ boards in every matchup we tried. It plays 6.7 to 12.5$\times$ more self-play moves per second. It also learns more per FLOP: compared at the same amount of network compute, WarpZero's Elo is higher at every point.
 \end{abstract}
 
 % ---------------------------------------------------------------------------
@@ -48,7 +48,7 @@ AlphaZero~\cite{alphazero} learns a board game by playing against itself. Before
 This works very well, but it is a bad fit for a GPU, for four reasons:
 \begin{itemize}
   \item \textbf{The search is sequential.} Each simulation walks the tree using the visit counts and values that the simulations before it computed, so it cannot start until they have finished. A single search does not parallelize well.
-  \item \textbf{The memory access is irregular.} A search tree is pointer-heavy, and GPUs hate that.
+  \item \textbf{The memory access is irregular.} A search tree is pointer-heavy, and GPUs are slow at chasing pointers.
   \item \textbf{Learning waits for the end of the game.} A position's value is only learned after the whole game wraps up, so the network finds out which positions were good or bad only after a long delay.
   \item \textbf{Most of the compute goes into choosing moves.} A heavy search before every single move leaves little for playing more games, which would give the network more positions to learn from.
 \end{itemize}
@@ -78,7 +78,7 @@ Both agents use the same network. It takes a board position and gives two output
 
 An agent starts with random weights and knows nothing but the rules. It plays games against itself, and uses those games to update the network. There is no human data and no reward in the middle of a game, only a win, loss or draw at the end.
 
-The two agents differ in how they pick self-play moves and what the network learns from. Table~\ref{tab:setup} lists the differences. Both networks have a policy head and a value head, but only WarpZero trains them as an actor-critic pair: AlphaZero's policy copies the search's visit counts by supervised learning and its value head only scores leaves inside the search, while WarpZero's value head is a critic whose estimates drive the policy update.
+The two agents differ in how they pick self-play moves and what the network learns from. Table~\ref{tab:setup} lists the differences. Both networks have a policy head and a value head, but only WarpZero trains them as an actor-critic pair. In AlphaZero the policy head copies the search's visit counts by supervised learning, and the value head is only used to score leaves inside the search. In WarpZero the value head is a critic, and its estimates drive the policy update.
 
 \begin{table}[!htb]
 \caption{How the two agents differ}
@@ -106,9 +106,9 @@ Games side by side & 512 & 4,096 per GPU \\
 Q(s,a) + c \, P(s,a) \, \frac{\sqrt{N(s)}}{1 + N(s,a)},
 \label{eq:puct}
 \end{equation}
-where $Q$ is the average value found below that move so far, $P$ is the network's prior for the move, $N(s)$ is the parent's visit count and $N(s,a)$ the move's. The first term favours moves that have looked good, the second favours moves the network likes that have barely been tried. When the walk reaches a position that is not in the tree yet, the network scores it once, the new node is added with that prior and value, and the value is backed up along the path, updating every $Q$ and $N$ on the way. After 32 simulations the move is chosen from the root's visit counts. Each simulation depends on the statistics the ones before it wrote, which is why the 32 network calls run one after another. The search is a policy-improvement step: the visit counts are usually a better policy than the raw prior, and the network is trained to copy them.
+where $Q$ is the average value found below that move so far, $P$ is the network's prior for the move, $N(s)$ is the parent's visit count and $N(s,a)$ the move's. The first term favors moves that have looked good. The second favors moves the network likes that have barely been tried. When the walk reaches a position that is not in the tree yet, the network scores it once and the new node is added with that prior and value. The value is then backed up along the path, updating every $Q$ and $N$ on the way. After 32 simulations the move is chosen from the root's visit counts. Each simulation depends on the statistics the ones before it wrote, which is why the 32 network calls run one after another. The search is a policy-improvement step: the visit counts are usually a better policy than the raw prior, and the network is trained to copy them.
 
-\textbf{How TD learning assigns value.} Temporal Difference learning~\cite{sutton,suttonbarto} trains a value estimate $V(s_t)$ toward a target made from the agent's own later estimate instead of waiting for the final result. The simplest form, TD(0), uses the very next position: the target for $V(s_t)$ is $r_{t+1} + V(s_{t+1})$. An $n$-step target looks $n$ positions ahead, and TD($\lambda$) averages the 1-step to $n$-step targets with geometrically decaying weights, so near positions count most. Because the last positions of every game get the real result as their target, correctness flows backwards one step per update, and no position has to wait for the game to end before it can learn. In Othello there is no reward before the end, so the target is simply a later value, or the result if the game finished first; the exact form WarpZero uses is in Section~\ref{sec:td-targets}.
+\textbf{How TD learning assigns value.} Temporal Difference learning~\cite{sutton,suttonbarto} trains a value estimate $V(s_t)$ toward a target made from the agent's own later estimate instead of waiting for the final result. The simplest form, TD(0), uses the very next position: the target for $V(s_t)$ is $r_{t+1} + V(s_{t+1})$. An $n$-step target looks $n$ positions ahead, and TD($\lambda$) averages the 1-step to $n$-step targets with geometrically decaying weights, so near positions count most. The last positions of every game get the real result as their target, so correct values spread backwards one step per update. No position has to wait for the game to end before it can learn. In Othello there is no reward before the end, so the target is simply a later value, or the result if the game finished first; the exact form WarpZero uses is in Section~\ref{sec:td-targets}.
 
 \subsection{What We Measure}
 
@@ -151,15 +151,15 @@ Both agents use a residual CNN with 4 blocks and 64 channels. The input is three
 
 \subsection{WarpZero: Self-Play Without Search}
 
-One training update has three phases:
+Two copies of the network live on the GPU: the \emph{actor} plays and the \emph{learner} trains. A \emph{rollout} is one batch of self-play, 8 moves in each of 4,096 games, so 32,768 positions. One training update has three phases:
 \begin{enumerate}
   \item \textbf{Swap.} The rollout the actor just played becomes the learner's data, and the actor gets the learner's newest weights.
-  \item \textbf{Play.} The actor plays the next rollout: 8 moves in each of 4,096 games, with one batched forward pass per move. That gives 32,768 positions.
+  \item \textbf{Play.} The actor plays the next rollout, with one batched forward pass per move.
   \item \textbf{Learn.} The learner builds the TD targets for the previous rollout and takes gradient steps on it.
 \end{enumerate}
 The data the learner sees was always played with weights that are one update old. That is what lets play and learn run at the same time.
 
-\textbf{TD targets.}\label{sec:td-targets} The critic learns from an $n$-step target. If the game ends within the next $n$ moves, the target is the real result. Otherwise it is the critic's own estimate of the position $n$ moves later:
+\textbf{TD targets.}\label{sec:td-targets} The critic, the network's value head, learns from an $n$-step target. If the game ends within the next $n$ moves, the target is the real result. Otherwise it is the critic's own estimate of the position $n$ moves later:
 \begin{equation}
 G_t^{(n)} =
 \begin{cases}
@@ -175,7 +175,7 @@ G_t^{\lambda} = (1-\lambda)\sum_{k=1}^{n-1} \lambda^{k-1} G_t^{(k)} + \lambda^{n
 \end{equation}
 The whole target computation is $n$ vectorized passes over a [steps $\times$ games] tensor on the GPU. We use $n = 3$ on $8\times8$, and $n = 8$ with $\lambda = 0.9$ on the larger boards.
 
-\textbf{Policy update.} The actor is pushed toward moves that turned out better than the critic expected. We use the PPO clipped objective~\cite{ppo} so one rollout can be used for several small gradient steps without the policy moving too far. Each rollout is split into 16 to 64 minibatches and used for 2 passes. An entropy bonus keeps the actor exploring, and 20\% of the games are played against frozen past copies of the network so it does not overfit to itself.
+\textbf{Policy update.} The policy head is pushed toward moves that turned out better than the critic expected. We use the PPO clipped objective~\cite{ppo}, which caps how far one update can move the policy, so one rollout can safely be used for several small gradient steps. Each rollout is split into 16 to 64 minibatches, one gradient step each, and used for 2 passes. An entropy bonus keeps the actor exploring, and 20\% of the games are played against frozen past copies of the network so it does not overfit to itself.
 
 \textbf{Play and learn at the same time.} This is the point of the design. Because the learner always trains on the rollout from one update ago, the actor's play phase and the learner's gradient steps are independent work. On one GPU they run on separate CUDA streams, so the GPU interleaves them: new games keep being played from the latest weights while the critic is being updated from the previous ones. Every result in Section~\ref{sec:results} comes from this one-GPU trainer. A multi-GPU actor/learner version is a possible next step; we built a first version of it and report its numbers in Section~\ref{sec:systems}.
 
@@ -183,7 +183,7 @@ The whole target computation is $n$ vectorized passes over a [steps $\times$ gam
 
 Each of these is a switch that can be turned on by itself, so we can measure it alone.
 \begin{itemize}
-  \item \texttt{-{}-amp}: runs the network in 16-bit floats where that is safe.
+  \item \texttt{-{}-amp}: mixed precision, which runs the network in 16-bit floats where that is safe.
   \item \texttt{-{}-graph}: records the whole play phase once as a CUDA graph and replays it with one call, instead of launching every small kernel from Python.
   \item \texttt{-{}-overlap}: runs the play phase on its own CUDA stream, so the GPU can work on play and learn at the same time.
   \item \texttt{-{}-gpus N}: each GPU plays its own 4,096 games and learns on them. Weights are averaged once per update (local SGD).
@@ -206,9 +206,9 @@ The search inside one tree stays sequential, which is the bottleneck this projec
 
 Strength is measured in four ways, all driven by the same batched match runner.
 \begin{itemize}
-  \item \textbf{Matches.} Any two agents play each other, hundreds of games at once on the GPU. Either side can play from its network alone or with a 32-simulation search at play time. Every game opens with 6 random moves and colours alternate between games, so no two games repeat and neither side keeps a colour advantage.
+  \item \textbf{Matches.} Any two agents play each other, hundreds of games at once on the GPU. Either side can play from its network alone or with a 32-simulation search at play time. Every game opens with 6 random moves and colors alternate between games, so no two games repeat and neither side keeps a color advantage.
   \item \textbf{Elo.} One Elo pool per board size holds every saved checkpoint of both runs plus a random player pinned at Elo 0. Each pair plays 200 games and a single Elo scale is fitted to all of them, so a WarpZero checkpoint and an AlphaZero checkpoint are read off the same axis. Elo is a relative rating: a 200-point lead means the stronger side scores about 76\% of the points against the weaker one, and 400 points about 91\%. All Elo numbers in this report are relative to the random player at 0.
-  \item \textbf{FLOPs.} Compute is counted from the network alone: 2 FLOPs per multiply-add in every convolution and linear layer, and a backward pass as two forward passes. AlphaZero is charged one forward pass per search simulation plus its learning steps; its CPU tree work is not counted, which favours AlphaZero.
+  \item \textbf{FLOPs.} Compute is counted from the network alone: 2 FLOPs per multiply-add in every convolution and linear layer, and a backward pass as two forward passes. AlphaZero is charged one forward pass per search simulation plus its learning steps; its CPU tree work is not counted, which favors AlphaZero.
   \item \textbf{Edax.} On $8\times8$ the agent also plays the open-source Edax engine~\cite{edax} through its GTP interface, 100 games per level, moving up a level as long as it scores at least 50\%.
   \item \textbf{Profiler.} Both trainers take a \texttt{-{}-profile} switch that brackets every phase of every step with CUDA events on the stream that phase runs on, and records peak GPU memory. A script turns the log into an interactive profile page.
 \end{itemize}
@@ -355,7 +355,7 @@ $12\times12$ & 9.8  & $+548$ & $\approx +728$ & 25.6 \\
 \end{tabular*}
 \end{table}
 
-On $12\times12$ AlphaZero is more efficient up to about 4 PFLOPs, and WarpZero passes it after that. AlphaZero's CPU tree work is not counted at all, because we had no clean way to measure it in FLOPs. That work is real compute that only AlphaZero spends, so the comparison favours AlphaZero, and WarpZero's true efficiency gain is larger than Table~\ref{tab:flops} shows.
+On $12\times12$ AlphaZero is more efficient up to about 4 PFLOPs, and WarpZero passes it after that. AlphaZero's CPU tree work is not counted at all, because we had no clean way to measure it in FLOPs. That work is real compute that only AlphaZero spends, so the comparison favors AlphaZero, and WarpZero's true efficiency gain is larger than Table~\ref{tab:flops} shows.
 
 \subsection{Where the Gain Comes From (Ablations)}
 
@@ -434,7 +434,7 @@ Two GPUs with all three & 2.48$\times$ \\
 \end{tabular*}
 \end{table}
 
-\textbf{Multi-GPU scaling.} Table~\ref{tab:multigpu} compares two ways of using several GPUs on $12\times12$. Synchronizing at every minibatch is slower than one GPU, because the synchronization barrier costs more than the extra GPU gives. Syncing once per update keeps the barriers rare and scales.
+\textbf{Multi-GPU scaling.} Table~\ref{tab:multigpu} compares two ways of using several GPUs on $12\times12$. Synchronizing at every minibatch is slower than one GPU, because the synchronization barrier costs more than the extra GPU gives. Syncing once per update keeps the barriers rare, and it scales.
 
 \begin{table}[!htb]
 \caption{Multi-GPU speedup over one GPU, $12\times12$. The first row is local SGD}
@@ -451,7 +451,7 @@ Gradients averaged every minibatch & 0.85$\times$ & 0.95$\times$ \\
 \end{tabular*}
 \end{table}
 
-\textbf{Asynchronous training across GPUs.} As a further step we tried an actor/learner version in the style of IMPALA~\cite{impala}. Actor processes on their own GPUs play without stopping and push rollouts into a queue; a learner on another GPU takes optimizer steps without stopping, on random minibatches of 512 positions, and publishes new weights every 16 steps through shared CPU memory. The actors then play with weights that are a little old, so the buffer drops any rollout played more than 4 weight versions ago, retires a rollout once each position has been used twice, and the PPO ratio corrects for the gap between the weights a move was played with and the learner's current weights. Table~\ref{tab:async} gives the result on $12\times12$. Two GPUs is the sweet spot. With three actors the self-play rate triples but the learner does not get faster. It takes in about 50,000 positions per second, so 81\% of the self-play is never used. The staleness limit also matters. Without it the data was 6 to 7 weight versions old, and the 4-GPU run scored only 80.2\% against AlphaZero with search.
+\textbf{Asynchronous training across GPUs.} As a further step we tried an actor/learner version in the style of IMPALA~\cite{impala}. Actor processes on their own GPUs play without stopping and push rollouts into a queue; a learner on another GPU takes optimizer steps without stopping, on random minibatches of 512 positions, and publishes new weights every 16 steps through shared CPU memory. The actors then play with weights that are a little old. Two things keep that under control: the buffer drops any rollout played more than 4 weight versions ago and retires a rollout once each position has been used twice, and the PPO ratio corrects for the gap between the weights a move was played with and the learner's current weights. Table~\ref{tab:async} gives the result on $12\times12$. Two GPUs is the sweet spot. With three actors the self-play rate triples, but the learner does not get faster. It takes in about 50,000 positions per second, so 81\% of the self-play is never used. The staleness limit also matters. Without it the data was 6 to 7 weight versions old, and the 4-GPU run scored only 80.2\% against AlphaZero with search.
 
 \begin{table}[!htb]
 \caption{Asynchronous WarpZero on $12\times12$: optimizer steps/s, self-play moves/s, and score against AlphaZero (AZ)}
@@ -511,14 +511,14 @@ The profile shows three things:
 \begin{itemize}
   \item \textbf{Learning is the bottleneck.} It takes about three quarters of every step, with the switches on or off. This is why optimizer steps per second decide how strong WarpZero gets.
   \item \textbf{The overlap works.} With the switches on, the shares add up to 139\%. Play runs on its own CUDA stream while the learner works, so part of their GPU time overlaps. With the switches off, everything runs one after another and the shares add up to 100\%.
-  \item \textbf{The switches shorten the step by 2.2$\times$}, from 1,617\,ms to 724\,ms. Most of the gain is the learn phase, which halves with 16-bit maths. The 16-bit maths also cuts peak memory from 2.96\,GB to 1.81\,GB. The play phase gets a little longer with the switches on, probably because it now shares the GPU with the learner.
+  \item \textbf{The switches shorten the step by 2.2$\times$}, from 1,617\,ms to 724\,ms. Most of the gain is the learn phase, which halves with 16-bit math. The 16-bit math also cuts peak memory from 2.96\,GB to 1.81\,GB. The play phase gets a little longer with the switches on, probably because it now shares the GPU with the learner.
 \end{itemize}
 Peak memory stays almost flat during each run, rising by less than 10\,MB, so there is no memory growth over training.
 
 % ---------------------------------------------------------------------------
 \section{Discussion and Limitations}
 
-We delivered what the proposal listed: the full implementation, both agents trained and compared head to head, the three plots, and matches against Edax. Three things turned out differently from what we expected.
+We delivered what the proposal listed: the full implementation, both agents trained and compared head to head, the three plots, and matches against Edax. Three things turned out differently from what we expected:
 \begin{itemize}
   \item \textbf{The 3-step target was not enough on larger boards.} The proposal fixed the lookahead at 3 steps. That holds on $8\times8$, but the longer games need 8 steps with $\lambda = 0.9$.
   \item \textbf{One gradient step per rollout was not enough.} The plain actor-critic from the proposal lost on $10\times10$ and $12\times12$ until we added PPO minibatch updates.
