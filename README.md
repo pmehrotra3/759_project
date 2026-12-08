@@ -60,7 +60,7 @@ Data flows left to right: `interface/` plays the games, `tdzero/` or `alphazero/
 
 If you only read five files, read these, in this order:
 
-1. [interface/othello.cuh](interface/othello.cuh): Othello on two 64-bit bitboards. A move is a few shifts and masks. Every function is marked host-and-device, so the same code compiles for the CPU and for CUDA.
+1. [interface/othello.cuh](interface/othello.cuh): Othello on two 64-bit bitboards, Snikitha's engine. A move is a few shifts and masks. Every function is marked host-and-device, so the same code compiles for the CPU and for CUDA.
 2. [interface/env_lib.cu](interface/env_lib.cu): the batched environment. One kernel advances every game by one move: apply the action, handle passes, restart finished games in place, write the legal-move mask and the network's input planes.
 3. [interface/env.py](interface/env.py): the bridge. PyTorch allocates the tensors, Python hands their raw addresses and PyTorch's CUDA stream to the compiled library through ctypes, and the kernels write straight into that memory. Nothing crosses the CPU.
 4. [tdzero/targets.py](tdzero/targets.py): the TD(λ) targets. The one rule that caused most of our bugs is here: a value is always from the point of view of the player to move, so it flips sign every ply, including after a pass.
@@ -112,7 +112,7 @@ One run per setting, so differences of a few points are noise. Every run is 30 m
 
 ## Who did what
 
-Pranav Mehrotra: WarpZero, the CUDA environment and the PyTorch bridge, the shared network, the evaluation code, the experiments, the deck. Jeffrey Wang: the AlphaZero baseline, the PUCT search and its GPU port, most of the report. Snikitha Siddavatam: the bitboard engine, the profiler and the profile page, the presentation template work.
+Pranav Mehrotra: WarpZero, the CUDA environment and the PyTorch bridge, the shared network, the evaluation code, the experiments, the deck. Jeffrey Wang: the AlphaZero baseline, the PUCT search and its GPU port, most of the report. Snikitha Siddavatam: the bitboard game engine in `interface/`, the profiler and the profile page, the presentation template work.
 
 ## References
 
