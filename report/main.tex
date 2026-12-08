@@ -357,12 +357,12 @@ $12\times12$ & 9.8  & $+548$ & $\approx +728$ & 25.6 \\
 
 On $12\times12$ AlphaZero is more efficient up to about 4 PFLOPs, and WarpZero passes it after that. AlphaZero's CPU tree work is not counted at all, because we had no clean way to measure it in FLOPs. That work is real compute that only AlphaZero spends, so the comparison favours AlphaZero, and WarpZero's true efficiency gain is larger than Table~\ref{tab:flops} shows.
 
-\subsection{Where the Gain Comes From}
+\subsection{Where the Gain Comes From (Ablations)}
 
-The TD target is the main ingredient. The runs in Table~\ref{tab:attribution} are on $12\times12$ and each row changes one thing.
+The TD target is the main ingredient. The ablation runs in Table~\ref{tab:attribution} are on $12\times12$ and each row changes one thing.
 
 \begin{table}[!htb]
-\caption{Attribution experiments on $12\times12$: WarpZero's score against AlphaZero (AZ)}
+\caption{Ablations on $12\times12$: WarpZero's score against AlphaZero (AZ) when one thing is changed}
 \label{tab:attribution}
 \centering
 \footnotesize
